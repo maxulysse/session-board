@@ -17,7 +17,7 @@ The server listens on `127.0.0.1` only. Every request needs the random key in th
 
 The page refreshes every 5 s while its tab is visible. Pick what to show (**Now** or **History**) and how (the **Map / Kanban** switch); the URL hash keeps the choice, e.g. `#history/kanban`.
 
-- **Now**: running sessions. Sessions that are not `busy` are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
+- **Now**: running sessions. Sessions that are not `busy` or running a shell command are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
 - **History**: sessions of the last `--days` that are no longer running, fading with age.
 - **Map**: one graph of everything: projects (the git work tree of the session's folder) on a ring, their sessions fanned out behind them. Click a project for its details.
 - **Kanban**: one card per session. Now has columns waiting on you and working; History has today, yesterday, this week and older.

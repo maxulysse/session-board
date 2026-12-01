@@ -50,7 +50,7 @@ class SnapshotTest(unittest.TestCase):
         ])
         jsonl(cfg / "projects/-w/live1/subagents/agent-a.jsonl", [{"type": "user"}])
         (cfg / "projects/-w/live1/subagents/agent-a.meta.json").write_text(
-            json.dumps({"agentType": "Explore", "description": "find X", "finished": False}))
+            json.dumps({"agentType": "Explore", "description": "find X"}))  # no "finished" while it runs
         jsonl(cfg / "projects/-w/live1/subagents/agent-b.jsonl", [{"type": "user"}])
         (cfg / "projects/-w/live1/subagents/agent-b.meta.json").write_text(json.dumps({"finished": True}))
         self.repo = self.tmp / "repo"
@@ -80,6 +80,15 @@ class SnapshotTest(unittest.TestCase):
         live = {k: s for k, s in self.sessions().items() if s["state"] != "recent"}
         self.assertEqual([(k, s["state"], s["account"], s["time"], s["name"]) for k, s in live.items()],
                          [("live1", "waiting", "claude", 1.0, "Live title")])  # not dead, not reused
+
+    def test_shell_status_and_process_start(self):
+        start = Path(f"/proc/{self.claude_pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        for name, proc_start in (("same", start), ("reused", "1")):
+            (self.cfg / f"sessions/{name}.json").write_text(json.dumps(
+                {"pid": self.claude_pid, "sessionId": name, "status": "shell", "procStart": proc_start}))
+        sessions = self.sessions()
+        self.assertEqual(sessions["same"]["state"], "working")
+        self.assertNotIn("reused", sessions)  # a new claude process got the dead session's PID
 
     def test_live_session_without_status_time(self):
         (self.cfg / "sessions/1.json").write_text(json.dumps({"pid": self.claude_pid, "sessionId": "live1", "status": "busy"}))
@@ -111,6 +120,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sorted((a["running"], a["description"] or "") for a in sessions["live1"]["agents"]),
                          [(False, ""), (True, "find X")])
         self.assertEqual([a["description"] for a in sessions["oc1"]["agents"]], ["sub"])
+        jsonl(self.cfg / "projects/-w/old1/subagents/agent-c.jsonl", [{"type": "user"}])
+        (self.cfg / "projects/-w/old1/subagents/agent-c.meta.json").write_text("{}")  # its session died
+        self.assertEqual([a["running"] for a in self.sessions()["old1"]["agents"]], [False])
 
     def test_symlinked_projects_scanned_once(self):
         pro = self.tmp / ".claude-pro"

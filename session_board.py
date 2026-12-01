@@ -29,10 +29,12 @@ ALIASES = HOME / ".config/session-board/aliases.json"
 _title_cache = {}
 
 
-def pid_alive(pid):
-    """True if pid runs. On Linux it must also be a claude process: a crashed session's PID can be reused."""
+def pid_alive(pid, proc_start=None):
+    """True if pid runs. On Linux it must also be the session's process: a crashed session's PID can be reused."""
     if Path("/proc/self").exists():
         try:
+            if proc_start:  # Claude Code records the process start time, field 22 of /proc/<pid>/stat
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19] == str(proc_start)
             return b"claude" in Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             return False
@@ -54,13 +56,13 @@ def live_claude(config_dirs):
                 d = json.loads(Path(f).read_text())
             except (OSError, ValueError):
                 continue
-            if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"]):
+            if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"], d.get("procStart")):
                 continue
             changed = d.get("statusUpdatedAt") or d.get("updatedAt")
             out.append({
                 "tool": "claude", "account": cfg.name.lstrip("."), "id": d.get("sessionId"),
                 "name": d.get("name"), "cwd": d.get("cwd"),
-                "state": "working" if d.get("status") == "busy" else "waiting",
+                "state": "working" if d.get("status") in ("busy", "shell") else "waiting",
                 "time": changed / 1000 if changed else None,
             })
     return out
@@ -131,7 +133,7 @@ def claude_subagents(projects, since):
                 continue
             out.setdefault(path.parent.parent.name, []).append({
                 "type": meta.get("agentType"), "description": meta.get("description"),
-                "running": meta.get("finished") is False})
+                "running": not meta.get("finished")})  # "finished" appears only once the agent ends
     return out
 
 
@@ -146,7 +148,8 @@ def claude_sessions(config_dirs, since):
     sessions += recent.values()
     agents = claude_subagents(projects, since)
     for s in sessions:
-        s["agents"] = agents.get(s["id"], [])
+        # a session that died mid-agent never marks it finished
+        s["agents"] = [{**a, "running": a["running"] and s["state"] != "recent"} for a in agents.get(s["id"], [])]
     return sessions
 
 

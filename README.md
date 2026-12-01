@@ -15,7 +15,7 @@ Python 3.10+, stdlib only. It reads, never writes:
 
 The server listens on `127.0.0.1` only. Every request needs the random key in the printed URL.
 
-The page refreshes every 5 s. Pick what to show (**Now** or **History**) and how (the **Map / Kanban** switch); the URL hash keeps the choice, e.g. `#history/kanban`.
+The page refreshes every 5 s while its tab is visible. Pick what to show (**Now** or **History**) and how (the **Map / Kanban** switch); the URL hash keeps the choice, e.g. `#history/kanban`.
 
 - **Now**: running sessions. Sessions that are not `busy` are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
 - **History**: sessions of the last `--days` that are no longer running, fading with age.

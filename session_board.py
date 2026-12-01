@@ -98,6 +98,7 @@ def transcript_info(path):
 def recent_claude(projects, since):
     """Top-level transcripts touched after `since` (subagent transcripts live in subfolders)."""
     out = []
+    seen = set()
     for d in projects:
         for f in glob.glob(str(d / "*/*.jsonl")):
             path = Path(f)
@@ -108,8 +109,11 @@ def recent_claude(projects, since):
                 info = transcript_info(path)
             except FileNotFoundError:  # deleted by Claude Code's cleanup since the glob
                 continue
+            seen.add(path)
             out.append({"tool": "claude", "id": path.stem, "name": info["title"], "cwd": info["cwd"],
                         "state": "recent", "time": mtime})
+    for path in _title_cache.keys() - seen:  # deleted or older than `since`
+        _title_cache.pop(path, None)
     return out
 
 

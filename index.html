@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Session board</title>
+<style>
+  :root { --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4; --wait: #b45309; --wait-bg: #fef3c7; --busy: #15803d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #44403c; --wait: #fbbf24; --wait-bg: #422006; --busy: #4ade80; }
+  }
+  body { margin: 0 auto; max-width: 1100px; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 24px 0 6px; }
+  #meta { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td.age { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; width: 5em; }
+  td.tool { color: var(--muted); white-space: nowrap; width: 7em; }
+  td.cwd { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  code { font-size: 11px; color: var(--muted); }
+  tr.waiting td { background: var(--wait-bg); }
+  tr.waiting td.age { color: var(--wait); font-weight: 600; }
+  .busy { color: var(--busy); }
+  .empty { color: var(--muted); padding: 6px 0; }
+  .folder td { padding-top: 12px; font-weight: 600; border-bottom: none; }
+</style>
+</head>
+<body>
+<h1>Session board</h1>
+<div id="meta">loading…</div>
+<h2>Waiting on you</h2><div id="waiting"></div>
+<h2>Working</h2><div id="working"></div>
+<h2 id="recent-h">Recent</h2><div id="recent"></div>
+<script>
+const key = new URLSearchParams(location.search).get("key");
+let home = "";
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const tilde = p => p && home && p.startsWith(home) ? "~" + p.slice(home.length) : (p || "?");
+function ago(sec) {
+  if (sec < 60) return Math.round(sec) + "s";
+  if (sec < 3600) return Math.round(sec / 60) + "m";
+  if (sec < 86400) return (sec / 3600).toFixed(1) + "h";
+  return Math.round(sec / 86400) + "d";
+}
+
+function rows(list, now, cls, folderCol = true) {
+  if (!list.length) return '<div class="empty">none</div>';
+  return "<table>" + list.map(s => `<tr class="${cls}">
+    <td class="age">${ago(now - (s.since ?? s.updated))}</td>
+    <td class="tool">${esc(s.tool)}${s.account ? " · " + esc(s.account) : ""}</td>
+    <td>${esc(s.name || "(untitled)")} <code>${esc(s.id).slice(0, 8)}</code>${s.status && !["idle", "busy"].includes(s.status) ? ` <b>${esc(s.status)}</b>` : ""}</td>
+    ${folderCol ? `<td class="cwd">${esc(tilde(s.cwd))}</td>` : ""}
+  </tr>`).join("") + "</table>";
+}
+
+function render(d) {
+  home = d.home;
+  const live = d.live;
+  const waiting = live.filter(s => s.status !== "busy").sort((a, b) => a.since - b.since);
+  const working = live.filter(s => s.status === "busy").sort((a, b) => a.since - b.since);
+  document.getElementById("waiting").innerHTML = rows(waiting, d.now, "waiting");
+  document.getElementById("working").innerHTML = rows(working, d.now, "busy");
+
+  const byFolder = new Map();
+  for (const s of d.recent) {
+    const k = tilde(s.cwd);
+    if (!byFolder.has(k)) byFolder.set(k, []);
+    byFolder.get(k).push(s);
+  }
+  document.getElementById("recent-h").textContent = `Recent (last ${d.days} days, not running)`;
+  document.getElementById("recent").innerHTML = [...byFolder].map(([folder, list]) =>
+    `<table><tr class="folder"><td colspan="3">${esc(folder)} <span class="tool">(${list.length})</span></td></tr></table>` +
+    rows(list, d.now, "", false)).join("") || '<div class="empty">none</div>';
+  document.getElementById("meta").textContent =
+    `${waiting.length} waiting · ${working.length} working · ${d.recent.length} recent · updated ${new Date(d.now * 1000).toLocaleTimeString()}`;
+  document.title = waiting.length ? `(${waiting.length}) Session board` : "Session board";
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/snapshot", {headers: {"X-Key": key}});
+    if (!r.ok) throw new Error(r.status + " " + r.statusText);
+    render(await r.json());
+  } catch (e) {
+    document.getElementById("meta").textContent = "server not reachable: " + e.message;
+  }
+}
+poll();
+setInterval(poll, 5000);
+</script>
+</body>
+</html>

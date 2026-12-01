@@ -15,6 +15,17 @@ Python 3.10+, stdlib only. It reads, never writes:
 
 The server listens on `127.0.0.1` only. Every request needs the random key in the printed URL.
 
-"Waiting on you" lists every running session that is not `busy`, longest wait first. The page refreshes every 5 s.
+The page refreshes every 5 s. Pick what to show (**Now** or **History**) and how (the **Map / Kanban** switch); the URL hash keeps the choice, e.g. `#history/kanban`.
+
+- **Now**: running sessions. Sessions that are not `busy` are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
+- **History**: sessions of the last `--days` that are no longer running, fading with age.
+- **Map**: one graph of everything: projects (the git work tree of the session's folder) on a ring, their sessions fanned out behind them. Click a project for its details.
+- **Kanban**: one card per session. Now has columns waiting on you and working; History has today, yesterday, this week and older.
+
+Renamed a folder? Map the old path to the new one in `~/.config/session-board/aliases.json`, and its old sessions join the new project:
+
+```json
+{ "~/workspace/old-name": "~/workspace/new-name" }
+```
 
 Tests: `python3 -m unittest`

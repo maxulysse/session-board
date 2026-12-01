@@ -23,7 +23,8 @@ class SnapshotTest(unittest.TestCase):
                 {"pid": os.getpid(), "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
             (cfg / "sessions/2.json").write_text(json.dumps(
                 {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
-            jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}}])
+            jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}},
+                                                  {"type": "ai-title", "aiTitle": "Live title"}])
             jsonl(cfg / "projects/-w/old1.jsonl", [
                 {"type": "user", "cwd": "/w", "message": {"content": [{"type": "tool_result"}]}},
                 {"type": "user", "cwd": "/w", "message": {"content": "<command-name>/x</command-name>"}},
@@ -35,6 +36,14 @@ class SnapshotTest(unittest.TestCase):
                 {"type": "ai-title", "aiTitle": "New title"},
             ])
             jsonl(cfg / "projects/-w/live1/subagents/agent-a.jsonl", [{"type": "user"}])
+            (cfg / "projects/-w/live1/subagents/agent-a.meta.json").write_text(
+                json.dumps({"agentType": "Explore", "description": "find X", "finished": False}))
+            jsonl(cfg / "projects/-w/live1/subagents/agent-b.jsonl", [{"type": "user"}])
+            (cfg / "projects/-w/live1/subagents/agent-b.meta.json").write_text(json.dumps({"finished": True}))
+            repo = Path(tmp) / "repo"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "sub").mkdir()
+            jsonl(cfg / "projects/-r/inrepo.jsonl", [{"type": "user", "cwd": str(repo / "sub"), "message": {"content": "x"}}])
 
             db = Path(tmp) / "opencode.db"
             con = sqlite3.connect(db)
@@ -48,12 +57,25 @@ class SnapshotTest(unittest.TestCase):
             con.commit()
             con.close()
 
-            snap = sb.snapshot([cfg], days=1, opencode_db=db)
+            jsonl(cfg / "projects/-old/renamed.jsonl", [{"type": "user", "cwd": "/old/sub", "message": {"content": "y"}}])
+            aliases = Path(tmp) / "aliases.json"
+            aliases.write_text("{bad")
+            self.assertEqual(sb.load_aliases(aliases), {})
+            aliases.write_text(json.dumps({"/old/": str(repo)}))
+
+            snap = sb.snapshot([cfg], days=1, opencode_db=db, aliases_file=aliases)
 
         self.assertEqual([(s["id"], s["status"], s["account"], s["since"]) for s in snap["live"]],
                          [("live1", "idle", "claude", 1.0)])
+        self.assertEqual(snap["live"][0]["name"], "Live title")
         recent = {s["id"]: s for s in snap["recent"]}
-        self.assertEqual(set(recent), {"old1", "titled", "oc1"})
+        self.assertEqual(set(recent), {"old1", "titled", "oc1", "inrepo", "renamed"})
+        self.assertEqual(recent["renamed"]["project"], str(repo))
+        self.assertEqual(sorted((a["running"], a["description"] or "") for a in snap["live"][0]["agents"]),
+                         [(False, ""), (True, "find X")])
+        self.assertEqual(recent["inrepo"]["project"], str(repo))
+        self.assertEqual(recent["old1"]["project"], "/w")
+        self.assertEqual([a["description"] for a in recent["oc1"]["agents"]], ["sub"])
         self.assertEqual(recent["old1"]["name"], "fix the bug")
         self.assertEqual(recent["titled"]["name"], "New title")
         self.assertEqual(recent["oc1"]["name"], "v2 title")

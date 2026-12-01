@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 HOME = Path.home()
 PAGE = Path(__file__).with_name("index.html")
 OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
+ALIASES = HOME / ".config/session-board/aliases.json"
 _title_cache = {}
 
 
@@ -108,28 +109,94 @@ def recent_opencode(db, since):
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
     try:
         tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-        rows = []
+        rows, children = [], {}
         for t in ("session", "session_v2") if "session_v2" in tables else ("session",):
             rows += con.execute(
                 f"select id, title, directory, time_updated from {t} "
                 "where parent_id is null and time_updated >= ?", (int(since * 1000),)).fetchall()
+            for cid, parent, title in con.execute(
+                    f"select id, parent_id, title from {t} where parent_id is not null and time_updated >= ?",
+                    (int(since * 1000),)):
+                children.setdefault(parent, {})[cid] = title
     finally:
         con.close()
     best = {}
     for sid, title, directory, updated in rows:
         if sid not in best or updated > best[sid]["updated"] * 1000:
-            best[sid] = {"tool": "opencode", "id": sid, "name": title, "cwd": directory, "updated": updated / 1000}
+            agents = [{"type": "subsession", "description": t, "running": False}
+                      for t in children.get(sid, {}).values()]
+            best[sid] = {"tool": "opencode", "id": sid, "name": title, "cwd": directory,
+                         "updated": updated / 1000, "agents": agents}
     return list(best.values())
 
 
-def snapshot(config_dirs, days, opencode_db=OPENCODE_DB):
+def claude_subagents(config_dirs, since):
+    """Parent session id -> its subagents, from projects/*/<session>/subagents/*.meta.json."""
+    out, seen = {}, set()
+    for cfg in config_dirs:
+        for f in glob.glob(str(cfg / "projects/*/*/subagents/agent-*.meta.json")):
+            path = Path(f).resolve()
+            transcript = path.with_name(path.name.replace(".meta.json", ".jsonl"))
+            if path in seen or not transcript.exists() or transcript.stat().st_mtime < since:
+                continue
+            seen.add(path)
+            try:
+                meta = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            out.setdefault(path.parent.parent.name, []).append({
+                "type": meta.get("agentType"), "description": meta.get("description"),
+                "running": meta.get("finished") is False})
+    return out
+
+
+_projects = {}
+
+
+def load_aliases(path=ALIASES):
+    """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in raw.items()}
+
+
+def apply_alias(cwd, aliases):
+    for old, new in aliases.items():
+        if cwd == old or cwd.startswith(old + "/"):
+            return new + cwd[len(old):]
+    return cwd
+
+
+def project_of(cwd):
+    """The git work tree holding cwd (a worktree is its own project), else cwd itself."""
+    if not cwd:
+        return "?"
+    if cwd not in _projects:
+        p = Path(cwd)
+        _projects[cwd] = next((str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME), cwd)
+    return _projects[cwd]
+
+
+def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES):
     now = time.time()
     since = now - days * 86400
     live = live_claude(config_dirs)
+    claude = recent_claude(config_dirs, since)
+    titles = {s["id"]: s["name"] for s in claude}
+    for s in live:
+        s["name"] = titles.get(s["id"]) or s["name"]
     live_ids = {s["id"] for s in live}
-    recent = [s for s in recent_claude(config_dirs, since) if s["id"] not in live_ids]
+    recent = [s for s in claude if s["id"] not in live_ids]
+    subagents = claude_subagents(config_dirs, since)
+    for s in live + recent:
+        s["agents"] = subagents.get(s["id"], [])
     recent += recent_opencode(opencode_db, since)
     recent.sort(key=lambda s: -s["updated"])
+    aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
+    for s in live + recent:
+        s["project"] = project_of(apply_alias(s["cwd"], aliases) if s["cwd"] else None)
     return {"now": now, "home": str(HOME), "days": days, "live": live, "recent": recent}
 
 

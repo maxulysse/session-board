@@ -40,7 +40,7 @@ def pid_alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except PermissionError:
+    except PermissionError:  # runs, under another user
         return True
     return True
 
@@ -56,10 +56,12 @@ def live_claude(config_dirs):
                 continue
             if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"]):
                 continue
+            changed = d.get("statusUpdatedAt") or d.get("updatedAt")
             out.append({
                 "tool": "claude", "account": cfg.name.lstrip("."), "id": d.get("sessionId"),
-                "name": d.get("name"), "cwd": d.get("cwd"), "status": d.get("status"),
-                "since": (d.get("statusUpdatedAt") or d.get("updatedAt") or 0) / 1000,
+                "name": d.get("name"), "cwd": d.get("cwd"),
+                "state": "working" if d.get("status") == "busy" else "waiting",
+                "time": changed / 1000 if changed else None,
             })
     return out
 
@@ -73,6 +75,7 @@ def transcript_info(path):
     title = first_prompt = cwd = None
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
+            # cheap substring test first: most lines are never parsed (~30 ms for a 60 MB transcript)
             if '"ai-title"' not in line and (first_prompt or '"user"' not in line):
                 continue
             try:
@@ -92,15 +95,12 @@ def transcript_info(path):
     return info
 
 
-def recent_claude(config_dirs, since):
+def recent_claude(projects, since):
     """Top-level transcripts touched after `since` (subagent transcripts live in subfolders)."""
-    out, seen = [], set()
-    for cfg in config_dirs:
-        for f in glob.glob(str(cfg / "projects/*/*.jsonl")):
-            path = Path(f).resolve()
-            if path in seen:  # ~/.claude-pro/projects may be a symlink to ~/.claude/projects
-                continue
-            seen.add(path)
+    out = []
+    for d in projects:
+        for f in glob.glob(str(d / "*/*.jsonl")):
+            path = Path(f)
             try:
                 mtime = path.stat().st_mtime
                 if mtime < since:
@@ -108,50 +108,19 @@ def recent_claude(config_dirs, since):
                 info = transcript_info(path)
             except FileNotFoundError:  # deleted by Claude Code's cleanup since the glob
                 continue
-            out.append({"tool": "claude", "id": path.stem, "name": info["title"],
-                        "cwd": info["cwd"], "updated": mtime})
+            out.append({"tool": "claude", "id": path.stem, "name": info["title"], "cwd": info["cwd"],
+                        "state": "recent", "time": mtime})
     return out
 
 
-def recent_opencode(db, since):
-    if not db.is_file():
-        return []
-    try:  # a lock, or a schema change in a new opencode version, must not break the board
-        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
-            tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-            rows, children = [], {}
-            for t in ("session", "session_v2") if "session_v2" in tables else ("session",):
-                rows += con.execute(
-                    f"select id, title, directory, time_updated from {t} "
-                    "where parent_id is null and time_updated >= ?", (int(since * 1000),)).fetchall()
-                for cid, parent, title in con.execute(
-                        f"select id, parent_id, title from {t} where parent_id is not null and time_updated >= ?",
-                        (int(since * 1000),)):
-                    children.setdefault(parent, {})[cid] = title
-    except sqlite3.Error:
-        return []
-    best = {}
-    for sid, title, directory, updated in rows:
-        if sid not in best or updated > best[sid]["updated"] * 1000:
-            agents = [{"type": "subsession", "description": t, "running": False}
-                      for t in children.get(sid, {}).values()]
-            best[sid] = {"tool": "opencode", "id": sid, "name": title, "cwd": directory,
-                         "updated": updated / 1000, "agents": agents}
-    return list(best.values())
-
-
-def claude_subagents(config_dirs, since):
-    """Parent session id -> its subagents, from projects/*/<session>/subagents/*.meta.json."""
-    out, seen = {}, set()
-    for cfg in config_dirs:
-        for f in glob.glob(str(cfg / "projects/*/*/subagents/agent-*.meta.json")):
-            path = Path(f).resolve()
-            transcript = path.with_name(path.name.replace(".meta.json", ".jsonl"))
-            if path in seen:
-                continue
-            seen.add(path)
+def claude_subagents(projects, since):
+    """Parent session id -> its subagents, from <project>/<session>/subagents/*.meta.json."""
+    out = {}
+    for d in projects:
+        for f in glob.glob(str(d / "*/*/subagents/agent-*.meta.json")):
+            path = Path(f)
             try:
-                if transcript.stat().st_mtime < since:
+                if path.with_name(path.name.replace(".meta.json", ".jsonl")).stat().st_mtime < since:
                     continue
                 meta = json.loads(path.read_text())
             except (OSError, ValueError):
@@ -162,7 +131,42 @@ def claude_subagents(config_dirs, since):
     return out
 
 
-_projects = {}
+def claude_sessions(config_dirs, since):
+    """Running sessions, then the other recent ones, with transcript titles and subagents."""
+    # ~/.claude-pro/projects may be a symlink to ~/.claude/projects: scan each folder once
+    projects = list(dict.fromkeys((cfg / "projects").resolve() for cfg in config_dirs))
+    recent = {s["id"]: s for s in recent_claude(projects, since)}
+    sessions = live_claude(config_dirs)
+    for s in sessions:
+        s["name"] = recent.pop(s["id"], {}).get("name") or s["name"]
+    sessions += recent.values()
+    agents = claude_subagents(projects, since)
+    for s in sessions:
+        s["agents"] = agents.get(s["id"], [])
+    return sessions
+
+
+def recent_opencode(db, since):
+    if not db.is_file():
+        return []
+    try:  # a lock, or a schema change in a new opencode version, must not break the board
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
+            tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+            union = " union all ".join(f"select id, parent_id, title, directory, time_updated from {t}"
+                                       for t in ("session", "session_v2") if t in tables)
+            # a session in both tables: max() picks the newer row's columns
+            rows = con.execute(f"select id, parent_id, title, directory, max(time_updated) from ({union}) "
+                               "where time_updated >= ? group by id", (int(since * 1000),)).fetchall()
+    except sqlite3.Error:
+        return []
+    children = {}
+    for _, parent, title, _, _ in rows:
+        if parent is not None:
+            children.setdefault(parent, []).append(title)
+    return [{"tool": "opencode", "id": sid, "name": title, "cwd": directory, "state": "recent",
+             "time": updated / 1000,
+             "agents": [{"type": "subsession", "description": t, "running": False} for t in children.get(sid, [])]}
+            for sid, parent, title, directory, updated in rows if parent is None]
 
 
 def load_aliases(path=ALIASES):
@@ -187,32 +191,20 @@ def project_of(cwd):
     """The git work tree holding cwd (a worktree is its own project), else cwd itself."""
     if not cwd:
         return "?"
-    if cwd not in _projects:
-        p = Path(cwd)
-        _projects[cwd] = next((str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME), cwd)
-    return _projects[cwd]
+    p = Path(cwd)
+    return next((str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME), cwd)
 
 
 def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES):
+    """Every session to show: state is waiting, working or recent; time is when that state began."""
     now = time.time()
     since = now - days * 86400
-    live = live_claude(config_dirs)
-    claude = recent_claude(config_dirs, since)
-    titles = {s["id"]: s["name"] for s in claude}
-    for s in live:
-        s["name"] = titles.get(s["id"]) or s["name"]
-    live_ids = {s["id"] for s in live}
-    recent = [s for s in claude if s["id"] not in live_ids]
-    subagents = claude_subagents(config_dirs, since)
-    for s in live + recent:
-        s["agents"] = subagents.get(s["id"], [])
-    recent += recent_opencode(opencode_db, since)
-    recent.sort(key=lambda s: -s["updated"])
+    sessions = claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since)
+    sessions.sort(key=lambda s: -(s["time"] or 0))
     aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
-    _projects.clear()  # folders may have become, or stopped being, git repos
-    for s in live + recent:
+    for s in sessions:
         s["project"] = project_of(apply_alias(s["cwd"], aliases) if s["cwd"] else None)
-    return {"now": now, "home": str(HOME), "days": days, "live": live, "recent": recent}
+    return {"now": now, "home": str(HOME), "days": days, "sessions": sessions}
 
 
 class Handler(BaseHTTPRequestHandler):

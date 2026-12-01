@@ -21,80 +21,102 @@ def jsonl(path, records):
 
 
 class SnapshotTest(unittest.TestCase):
-    def test_live_recent_and_opencode(self):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
         claude = subprocess.Popen(["claude", "30"], executable=shutil.which("sleep"))  # a process named claude
         self.addCleanup(claude.kill)
-        with TemporaryDirectory() as tmp:
-            cfg = Path(tmp) / ".claude"
-            (cfg / "sessions").mkdir(parents=True)
-            (cfg / "sessions/1.json").write_text(json.dumps(
-                {"pid": claude.pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
-            (cfg / "sessions/2.json").write_text(json.dumps(
-                {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
-            (cfg / "sessions/3.json").write_text(json.dumps(  # PID reused by another program
-                {"pid": os.getpid(), "sessionId": "reused", "status": "idle"}))
-            jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}},
-                                                  {"type": "ai-title", "aiTitle": "Live title"}])
-            jsonl(cfg / "projects/-w/old1.jsonl", [
-                {"type": "user", "cwd": "/w", "message": {"content": [{"type": "tool_result"}]}},
-                {"type": "user", "cwd": "/w", "message": {"content": "<command-name>/x</command-name>"}},
-                {"type": "user", "cwd": "/w", "message": {"content": "fix the bug\nmore"}},
-            ])
-            jsonl(cfg / "projects/-w/titled.jsonl", [
-                {"type": "user", "cwd": "/w", "message": {"content": "first"}},
-                {"type": "ai-title", "aiTitle": "Old title"},
-                {"type": "ai-title", "aiTitle": "New title"},
-            ])
-            jsonl(cfg / "projects/-w/live1/subagents/agent-a.jsonl", [{"type": "user"}])
-            (cfg / "projects/-w/live1/subagents/agent-a.meta.json").write_text(
-                json.dumps({"agentType": "Explore", "description": "find X", "finished": False}))
-            jsonl(cfg / "projects/-w/live1/subagents/agent-b.jsonl", [{"type": "user"}])
-            (cfg / "projects/-w/live1/subagents/agent-b.meta.json").write_text(json.dumps({"finished": True}))
-            repo = Path(tmp) / "repo"
-            (repo / ".git").mkdir(parents=True)
-            (repo / "sub").mkdir()
-            jsonl(cfg / "projects/-r/inrepo.jsonl", [{"type": "user", "cwd": str(repo / "sub"), "message": {"content": "x"}}])
+        cfg = self.cfg = self.tmp / ".claude"
+        (cfg / "sessions").mkdir(parents=True)
+        (cfg / "sessions/1.json").write_text(json.dumps(
+            {"pid": claude.pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
+        (cfg / "sessions/2.json").write_text(json.dumps(
+            {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
+        (cfg / "sessions/3.json").write_text(json.dumps(  # PID reused by another program
+            {"pid": os.getpid(), "sessionId": "reused", "status": "idle"}))
+        jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}},
+                                              {"type": "ai-title", "aiTitle": "Live title"}])
+        jsonl(cfg / "projects/-w/old1.jsonl", [
+            {"type": "user", "cwd": "/w", "message": {"content": [{"type": "tool_result"}]}},
+            {"type": "user", "cwd": "/w", "message": {"content": "<command-name>/x</command-name>"}},
+            {"type": "user", "cwd": "/w", "message": {"content": "fix the bug\nmore"}},
+        ])
+        jsonl(cfg / "projects/-w/titled.jsonl", [
+            {"type": "user", "cwd": "/w", "message": {"content": "first"}},
+            {"type": "ai-title", "aiTitle": "Old title"},
+            {"type": "ai-title", "aiTitle": "New title"},
+        ])
+        jsonl(cfg / "projects/-w/live1/subagents/agent-a.jsonl", [{"type": "user"}])
+        (cfg / "projects/-w/live1/subagents/agent-a.meta.json").write_text(
+            json.dumps({"agentType": "Explore", "description": "find X", "finished": False}))
+        jsonl(cfg / "projects/-w/live1/subagents/agent-b.jsonl", [{"type": "user"}])
+        (cfg / "projects/-w/live1/subagents/agent-b.meta.json").write_text(json.dumps({"finished": True}))
+        self.repo = self.tmp / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        (self.repo / "sub").mkdir()
+        jsonl(cfg / "projects/-r/inrepo.jsonl", [{"type": "user", "cwd": str(self.repo / "sub"), "message": {"content": "x"}}])
+        jsonl(cfg / "projects/-old/renamed.jsonl", [{"type": "user", "cwd": "/old/sub", "message": {"content": "y"}}])
+        self.aliases = self.tmp / "aliases.json"
 
-            db = Path(tmp) / "opencode.db"
-            con = sqlite3.connect(db)
-            now_ms = int(time.time() * 1000)
-            for t in ("session", "session_v2"):
-                con.execute(f"create table {t} (id text, parent_id text, title text, directory text, time_updated int)")
-            con.execute("insert into session values ('oc1', null, 'v1 title', '/o', ?)", (now_ms - 5000,))
-            con.execute("insert into session_v2 values ('oc1', null, 'v2 title', '/o', ?)", (now_ms,))
-            con.execute("insert into session_v2 values ('child', 'oc1', 'sub', '/o', ?)", (now_ms,))
-            con.execute("insert into session_v2 values ('ancient', null, 'x', '/o', 0)")
-            con.commit()
-            con.close()
+        self.db = self.tmp / "opencode.db"
+        con = sqlite3.connect(self.db)
+        now_ms = int(time.time() * 1000)
+        for t in ("session", "session_v2"):
+            con.execute(f"create table {t} (id text, parent_id text, title text, directory text, time_updated int)")
+        con.execute("insert into session values ('oc1', null, 'v1 title', '/o', ?)", (now_ms - 5000,))
+        con.execute("insert into session_v2 values ('oc1', null, 'v2 title', '/o', ?)", (now_ms,))
+        con.execute("insert into session_v2 values ('child', 'oc1', 'sub', '/o', ?)", (now_ms,))
+        con.execute("insert into session_v2 values ('ancient', null, 'x', '/o', 0)")
+        con.commit()
+        con.close()
 
-            jsonl(cfg / "projects/-old/renamed.jsonl", [{"type": "user", "cwd": "/old/sub", "message": {"content": "y"}}])
-            aliases = Path(tmp) / "aliases.json"
-            aliases.write_text("{bad")
-            self.assertEqual(sb.load_aliases(aliases), {})
-            aliases.write_text("[]")
-            self.assertEqual(sb.load_aliases(aliases), {})
-            aliases.write_text(json.dumps({"/old/": str(repo)}))
+    def sessions(self, config_dirs=None):
+        snap = sb.snapshot(config_dirs or [self.cfg], days=1, opencode_db=self.db, aliases_file=self.aliases)
+        return {s["id"]: s for s in snap["sessions"]}
 
-            snap = sb.snapshot([cfg], days=1, opencode_db=db, aliases_file=aliases)
-            broken = Path(tmp) / "broken.db"
-            broken.write_text("not a database")
-            self.assertEqual(sb.recent_opencode(broken, 0), [])
+    def test_live_sessions(self):
+        live = {k: s for k, s in self.sessions().items() if s["state"] != "recent"}
+        self.assertEqual([(k, s["state"], s["account"], s["time"], s["name"]) for k, s in live.items()],
+                         [("live1", "waiting", "claude", 1.0, "Live title")])  # not dead, not reused
 
-        self.assertEqual([(s["id"], s["status"], s["account"], s["since"]) for s in snap["live"]],
-                         [("live1", "idle", "claude", 1.0)])
-        self.assertEqual(snap["live"][0]["name"], "Live title")
-        recent = {s["id"]: s for s in snap["recent"]}
-        self.assertEqual(set(recent), {"old1", "titled", "oc1", "inrepo", "renamed"})
-        self.assertEqual(recent["renamed"]["project"], str(repo))
-        self.assertEqual(sorted((a["running"], a["description"] or "") for a in snap["live"][0]["agents"]),
+    def test_titles_and_cwd(self):
+        sessions = self.sessions()
+        self.assertEqual({k for k, s in sessions.items() if s["state"] == "recent"},
+                         {"old1", "titled", "oc1", "inrepo", "renamed"})
+        self.assertEqual(sessions["old1"]["name"], "fix the bug")
+        self.assertEqual(sessions["old1"]["cwd"], "/w")
+        self.assertEqual(sessions["titled"]["name"], "New title")
+
+    def test_subagents(self):
+        sessions = self.sessions()
+        self.assertEqual(sorted((a["running"], a["description"] or "") for a in sessions["live1"]["agents"]),
                          [(False, ""), (True, "find X")])
-        self.assertEqual(recent["inrepo"]["project"], str(repo))
-        self.assertEqual(recent["old1"]["project"], "/w")
-        self.assertEqual([a["description"] for a in recent["oc1"]["agents"]], ["sub"])
-        self.assertEqual(recent["old1"]["name"], "fix the bug")
-        self.assertEqual(recent["titled"]["name"], "New title")
-        self.assertEqual(recent["oc1"]["name"], "v2 title")
-        self.assertEqual(recent["old1"]["cwd"], "/w")
+        self.assertEqual([a["description"] for a in sessions["oc1"]["agents"]], ["sub"])
+
+    def test_symlinked_projects_scanned_once(self):
+        pro = self.tmp / ".claude-pro"
+        pro.mkdir()
+        (pro / "projects").symlink_to(self.cfg / "projects")
+        sessions = self.sessions([self.cfg, pro])
+        self.assertEqual(len(sessions["live1"]["agents"]), 2)
+        self.assertEqual(len(sessions), 6)
+
+    def test_projects_and_aliases(self):
+        for bad in ("{bad", "[]"):
+            self.aliases.write_text(bad)
+            self.assertEqual(sb.load_aliases(self.aliases), {})
+        self.aliases.write_text(json.dumps({"/old/": str(self.repo)}))
+        sessions = self.sessions()
+        self.assertEqual(sessions["inrepo"]["project"], str(self.repo))
+        self.assertEqual(sessions["renamed"]["project"], str(self.repo))
+        self.assertEqual(sessions["old1"]["project"], "/w")
+
+    def test_opencode(self):
+        self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")
+        broken = self.tmp / "broken.db"
+        broken.write_text("not a database")
+        self.assertEqual(sb.recent_opencode(broken, 0), [])
 
 
 class KeyTest(unittest.TestCase):

@@ -17,6 +17,7 @@ import secrets
 import sqlite3
 import time
 import webbrowser
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -29,6 +30,12 @@ _title_cache = {}
 
 
 def pid_alive(pid):
+    """True if pid runs. On Linux it must also be a claude process: a crashed session's PID can be reused."""
+    if Path("/proc/self").exists():
+        try:
+            return b"claude" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -60,9 +67,9 @@ def live_claude(config_dirs):
 def transcript_info(path):
     """Title and cwd of one transcript, cached by mtime and size."""
     st = path.stat()
-    key = (str(path), st.st_mtime, st.st_size)
-    if key in _title_cache:
-        return _title_cache[key]
+    stamp = (st.st_mtime, st.st_size)
+    if _title_cache.get(path, (None,))[0] == stamp:
+        return _title_cache[path][1]
     title = first_prompt = cwd = None
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -81,7 +88,7 @@ def transcript_info(path):
                 if isinstance(content, str) and content.strip() and not content.startswith("<"):
                     first_prompt = content.strip().splitlines()[0][:100]
     info = {"title": title or first_prompt, "cwd": cwd}
-    _title_cache[key] = info
+    _title_cache[path] = (stamp, info)
     return info
 
 
@@ -94,10 +101,13 @@ def recent_claude(config_dirs, since):
             if path in seen:  # ~/.claude-pro/projects may be a symlink to ~/.claude/projects
                 continue
             seen.add(path)
-            mtime = path.stat().st_mtime
-            if mtime < since:
+            try:
+                mtime = path.stat().st_mtime
+                if mtime < since:
+                    continue
+                info = transcript_info(path)
+            except FileNotFoundError:  # deleted by Claude Code's cleanup since the glob
                 continue
-            info = transcript_info(path)
             out.append({"tool": "claude", "id": path.stem, "name": info["title"],
                         "cwd": info["cwd"], "updated": mtime})
     return out
@@ -106,20 +116,20 @@ def recent_claude(config_dirs, since):
 def recent_opencode(db, since):
     if not db.is_file():
         return []
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
-    try:
-        tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-        rows, children = [], {}
-        for t in ("session", "session_v2") if "session_v2" in tables else ("session",):
-            rows += con.execute(
-                f"select id, title, directory, time_updated from {t} "
-                "where parent_id is null and time_updated >= ?", (int(since * 1000),)).fetchall()
-            for cid, parent, title in con.execute(
-                    f"select id, parent_id, title from {t} where parent_id is not null and time_updated >= ?",
-                    (int(since * 1000),)):
-                children.setdefault(parent, {})[cid] = title
-    finally:
-        con.close()
+    try:  # a lock, or a schema change in a new opencode version, must not break the board
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
+            tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
+            rows, children = [], {}
+            for t in ("session", "session_v2") if "session_v2" in tables else ("session",):
+                rows += con.execute(
+                    f"select id, title, directory, time_updated from {t} "
+                    "where parent_id is null and time_updated >= ?", (int(since * 1000),)).fetchall()
+                for cid, parent, title in con.execute(
+                        f"select id, parent_id, title from {t} where parent_id is not null and time_updated >= ?",
+                        (int(since * 1000),)):
+                    children.setdefault(parent, {})[cid] = title
+    except sqlite3.Error:
+        return []
     best = {}
     for sid, title, directory, updated in rows:
         if sid not in best or updated > best[sid]["updated"] * 1000:
@@ -137,10 +147,12 @@ def claude_subagents(config_dirs, since):
         for f in glob.glob(str(cfg / "projects/*/*/subagents/agent-*.meta.json")):
             path = Path(f).resolve()
             transcript = path.with_name(path.name.replace(".meta.json", ".jsonl"))
-            if path in seen or not transcript.exists() or transcript.stat().st_mtime < since:
+            if path in seen:
                 continue
             seen.add(path)
             try:
+                if transcript.stat().st_mtime < since:
+                    continue
                 meta = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
@@ -158,6 +170,8 @@ def load_aliases(path=ALIASES):
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
         return {}
     return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in raw.items()}
 
@@ -195,6 +209,7 @@ def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES):
     recent += recent_opencode(opencode_db, since)
     recent.sort(key=lambda s: -s["updated"])
     aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
+    _projects.clear()  # folders may have become, or stopped being, git repos
     for s in live + recent:
         s["project"] = project_of(apply_alias(s["cwd"], aliases) if s["cwd"] else None)
     return {"now": now, "home": str(HOME), "days": days, "live": live, "recent": recent}

@@ -127,6 +127,7 @@ document.getElementById("view").addEventListener("click", e => {
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const base = p => p.replace(/\/+$/, "").split("/").pop() || p;
 const fit = (t, n) => t.length > n ? t.slice(0, Math.max(1, Math.floor(n) - 1)) + "…" : t;
+const since = (s, now) => (s.since || s.updated) ? ago(now - (s.since || s.updated)) : "";  // status time can be missing
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 function ago(sec) {
   if (sec < 60) return Math.round(sec) + "s";
@@ -137,8 +138,8 @@ function ago(sec) {
 
 // One session circle with its agents around it; `a` is the direction the agent ring starts from.
 function sessionNode(s, x, y, r, a, now) {
-  const age = ago(now - (s.since ?? s.updated));
-  const tip = `${s.name || "(untitled)"}\n${base(s.project)} · ${s.tool}${s.account ? " · " + s.account : ""} · ${s.state} ${age}\n${s.cwd}` +
+  const age = since(s, now);
+  const tip = `${s.name || "(untitled)"}\n${base(s.project)} · ${s.tool}${s.account ? " · " + s.account : ""} · ${s.state} ${age}\n${s.cwd ?? ""}` +
     (s.agents.length ? `\n${plural(s.agents.length, "agent")}: ` + s.agents.map(g => (g.running ? "▶ " : "") + (g.type || "") + (g.description ? " " + g.description : "")).join("; ") : "");
   let g = `<g><title>${esc(tip)}</title>`;
   if (s.state === "waiting") g += `<circle class="pulse" cx="${x}" cy="${y}" r="${r}"/>`;
@@ -267,6 +268,8 @@ function tile(project, sessions, now, home, list) {
 function render() {
   const d = last;
   if (!d) return;
+  // the redraw below replaces the focused element: find its twin afterwards
+  const kind = ["g.proj", "a.pick", "a.more"].find(k => document.activeElement?.matches(k)), focused = document.activeElement?.dataset.project;
   const live = d.live.map(s => ({...s, state: s.status === "busy" ? "working" : "waiting"}));
   const recent = d.recent.map(s => ({...s, state: "recent"}));
   const waiting = live.filter(s => s.state === "waiting").length;
@@ -287,10 +290,11 @@ function render() {
   document.getElementById("meta").textContent = scope === "now"
     ? `${plural(live.length, "session")} running in ${plural(groups.length, "project")} · ${waiting} waiting · ${new Date(d.now * 1000).toLocaleTimeString()}`
     : `${plural(recent.length, "session")} in ${plural(groups.length, "project")}, last ${d.days} days, not running`;
+  if (kind) [...document.querySelectorAll(`#view ${kind}`)].find(e => e.dataset.project === focused)?.focus();
 }
 
 function card(s, now) {
-  const age = ago(now - (s.since ?? s.updated));
+  const age = since(s, now);
   const running = s.agents.filter(g => g.running).length;
   const dots = s.agents.length ? `<span class="dots" title="${plural(s.agents.length, "agent")}${running ? `, ${running} running` : ""}">` +
     s.agents.slice(0, 12).map(g => `<i class="${g.running ? "run" : ""}"></i>`).join("") +

@@ -1,10 +1,16 @@
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
+import threading
 import time
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import session_board as sb
 
@@ -16,13 +22,17 @@ def jsonl(path, records):
 
 class SnapshotTest(unittest.TestCase):
     def test_live_recent_and_opencode(self):
+        claude = subprocess.Popen(["claude", "30"], executable=shutil.which("sleep"))  # a process named claude
+        self.addCleanup(claude.kill)
         with TemporaryDirectory() as tmp:
             cfg = Path(tmp) / ".claude"
             (cfg / "sessions").mkdir(parents=True)
             (cfg / "sessions/1.json").write_text(json.dumps(
-                {"pid": os.getpid(), "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
+                {"pid": claude.pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
             (cfg / "sessions/2.json").write_text(json.dumps(
                 {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
+            (cfg / "sessions/3.json").write_text(json.dumps(  # PID reused by another program
+                {"pid": os.getpid(), "sessionId": "reused", "status": "idle"}))
             jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}},
                                                   {"type": "ai-title", "aiTitle": "Live title"}])
             jsonl(cfg / "projects/-w/old1.jsonl", [
@@ -61,9 +71,14 @@ class SnapshotTest(unittest.TestCase):
             aliases = Path(tmp) / "aliases.json"
             aliases.write_text("{bad")
             self.assertEqual(sb.load_aliases(aliases), {})
+            aliases.write_text("[]")
+            self.assertEqual(sb.load_aliases(aliases), {})
             aliases.write_text(json.dumps({"/old/": str(repo)}))
 
             snap = sb.snapshot([cfg], days=1, opencode_db=db, aliases_file=aliases)
+            broken = Path(tmp) / "broken.db"
+            broken.write_text("not a database")
+            self.assertEqual(sb.recent_opencode(broken, 0), [])
 
         self.assertEqual([(s["id"], s["status"], s["account"], s["since"]) for s in snap["live"]],
                          [("live1", "idle", "claude", 1.0)])
@@ -80,6 +95,22 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(recent["titled"]["name"], "New title")
         self.assertEqual(recent["oc1"]["name"], "v2 title")
         self.assertEqual(recent["old1"]["cwd"], "/w")
+
+
+class KeyTest(unittest.TestCase):
+    def test_every_request_needs_the_key(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), sb.Handler)
+        server.key = "s3cret"
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        for headers, query in (({}, ""), ({"X-Key": "wrong"}, ""), ({}, "?key=wrong")):
+            with self.assertRaises(HTTPError) as e:
+                urlopen(Request(url + query, headers=headers))
+            self.assertEqual(e.exception.code, 403)
+        self.assertEqual(urlopen(Request(url, headers={"X-Key": "s3cret"})).status, 200)
+        self.assertEqual(urlopen(url + "?key=s3cret").status, 200)
 
 
 if __name__ == "__main__":

@@ -29,10 +29,17 @@ ALIASES = HOME / ".config/session-board/aliases.json"
 _title_cache = {}
 
 
-def pid_alive(pid):
-    """True if pid runs. On Linux it must also be a claude process: a crashed session's PID can be reused."""
+def start_time(pid):
+    """Process start time, field 22 of /proc/<pid>/stat; Claude Code records it as procStart."""
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def pid_alive(pid, proc_start=None):
+    """True if pid runs. On Linux it must also be the session's process: a crashed session's PID can be reused."""
     if Path("/proc/self").exists():
         try:
+            if proc_start:
+                return start_time(pid) == str(proc_start)
             return b"claude" in Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             return False
@@ -54,24 +61,20 @@ def live_claude(config_dirs):
                 d = json.loads(Path(f).read_text())
             except (OSError, ValueError):
                 continue
-            if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"]):
+            if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"], d.get("procStart")):
                 continue
             changed = d.get("statusUpdatedAt") or d.get("updatedAt")
             out.append({
                 "tool": "claude", "account": cfg.name.lstrip("."), "id": d.get("sessionId"),
                 "name": d.get("name"), "cwd": d.get("cwd"),
-                "state": "working" if d.get("status") == "busy" else "waiting",
+                "state": "working" if d.get("status") in ("busy", "shell") else "waiting",
                 "time": changed / 1000 if changed else None,
             })
     return out
 
 
 def transcript_info(path):
-    """Title and cwd of one transcript, cached by mtime and size."""
-    st = path.stat()
-    stamp = (st.st_mtime, st.st_size)
-    if _title_cache.get(path, (None,))[0] == stamp:
-        return _title_cache[path][1]
+    """Title and cwd of one transcript."""
     title = first_prompt = cwd = None
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -90,31 +93,40 @@ def transcript_info(path):
                 # tool results and injected <command-...> blocks are not prompts
                 if isinstance(content, str) and content.strip() and not content.startswith("<"):
                     first_prompt = content.strip().splitlines()[0][:100]
-    info = {"title": title or first_prompt, "cwd": cwd}
-    _title_cache[path] = (stamp, info)
-    return info
+    return {"title": title or first_prompt, "cwd": cwd}
 
 
 def recent_claude(projects, since):
-    """Top-level transcripts touched after `since` (subagent transcripts live in subfolders)."""
+    """Top-level transcripts touched after `since` (subagent transcripts live in subfolders).
+
+    Titles are cached by mtime and size; the cache holds only this scan's transcripts."""
+    global _title_cache
     out = []
+    cache = {}
     for d in projects:
         for f in glob.glob(str(d / "*/*.jsonl")):
             path = Path(f)
             try:
-                mtime = path.stat().st_mtime
-                if mtime < since:
+                st = path.stat()
+                if st.st_mtime < since:
                     continue
-                info = transcript_info(path)
+                stamp = (st.st_mtime, st.st_size)
+                hit = _title_cache.get(path)
+                cache[path] = hit if hit and hit[0] == stamp else (stamp, transcript_info(path))
             except FileNotFoundError:  # deleted by Claude Code's cleanup since the glob
                 continue
+            info = cache[path][1]
             out.append({"tool": "claude", "id": path.stem, "name": info["title"], "cwd": info["cwd"],
-                        "state": "recent", "time": mtime})
+                        "state": "recent", "time": st.st_mtime})
+    _title_cache = cache
     return out
 
 
-def claude_subagents(projects, since):
-    """Parent session id -> its subagents, from <project>/<session>/subagents/*.meta.json."""
+def claude_subagents(projects, since, live):
+    """Parent session id -> its subagents, from <project>/<session>/subagents/*.meta.json.
+
+    "finished" appears only once an agent ends, and a session that died mid-agent never writes it:
+    an agent runs if it has no "finished" and its session is in `live`."""
     out = {}
     for d in projects:
         for f in glob.glob(str(d / "*/*/subagents/agent-*.meta.json")):
@@ -125,9 +137,10 @@ def claude_subagents(projects, since):
                 meta = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue
-            out.setdefault(path.parent.parent.name, []).append({
+            parent = path.parent.parent.name
+            out.setdefault(parent, []).append({
                 "type": meta.get("agentType"), "description": meta.get("description"),
-                "running": meta.get("finished") is False})
+                "running": parent in live and not meta.get("finished")})
     return out
 
 
@@ -137,10 +150,10 @@ def claude_sessions(config_dirs, since):
     projects = list(dict.fromkeys((cfg / "projects").resolve() for cfg in config_dirs))
     recent = {s["id"]: s for s in recent_claude(projects, since)}
     sessions = live_claude(config_dirs)
+    agents = claude_subagents(projects, since, {s["id"] for s in sessions})
     for s in sessions:
         s["name"] = recent.pop(s["id"], {}).get("name") or s["name"]
     sessions += recent.values()
-    agents = claude_subagents(projects, since)
     for s in sessions:
         s["agents"] = agents.get(s["id"], [])
     return sessions

@@ -27,6 +27,7 @@ class SnapshotTest(unittest.TestCase):
         self.tmp = Path(tmp.name)
         claude = subprocess.Popen(["claude", "30"], executable=shutil.which("sleep"))  # a process named claude
         self.addCleanup(claude.kill)
+        self.claude_pid = claude.pid
         cfg = self.cfg = self.tmp / ".claude"
         (cfg / "sessions").mkdir(parents=True)
         (cfg / "sessions/1.json").write_text(json.dumps(
@@ -49,7 +50,7 @@ class SnapshotTest(unittest.TestCase):
         ])
         jsonl(cfg / "projects/-w/live1/subagents/agent-a.jsonl", [{"type": "user"}])
         (cfg / "projects/-w/live1/subagents/agent-a.meta.json").write_text(
-            json.dumps({"agentType": "Explore", "description": "find X", "finished": False}))
+            json.dumps({"agentType": "Explore", "description": "find X"}))  # no "finished" while it runs
         jsonl(cfg / "projects/-w/live1/subagents/agent-b.jsonl", [{"type": "user"}])
         (cfg / "projects/-w/live1/subagents/agent-b.meta.json").write_text(json.dumps({"finished": True}))
         self.repo = self.tmp / "repo"
@@ -80,6 +81,32 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([(k, s["state"], s["account"], s["time"], s["name"]) for k, s in live.items()],
                          [("live1", "waiting", "claude", 1.0, "Live title")])  # not dead, not reused
 
+    def test_shell_status_and_process_start(self):
+        start = sb.start_time(self.claude_pid)
+        for name, proc_start in (("same", start), ("reused", "1")):
+            (self.cfg / f"sessions/{name}.json").write_text(json.dumps(
+                {"pid": self.claude_pid, "sessionId": name, "status": "shell", "procStart": proc_start}))
+        sessions = self.sessions()
+        self.assertEqual(sessions["same"]["state"], "working")
+        self.assertNotIn("reused", sessions)  # a new claude process got the dead session's PID
+
+    def test_live_session_without_status_time(self):
+        (self.cfg / "sessions/1.json").write_text(json.dumps({"pid": self.claude_pid, "sessionId": "live1", "status": "busy"}))
+        live = self.sessions()["live1"]
+        self.assertEqual((live["state"], live["time"]), ("working", None))
+
+    def test_old_and_deleted_transcripts_leave_the_cache(self):
+        self.sessions()
+        old, deleted = self.cfg / "projects/-w/old1.jsonl", self.cfg / "projects/-w/titled.jsonl"
+        self.assertTrue({old, deleted} <= sb._title_cache.keys())
+        two_days_ago = time.time() - 2 * 86400
+        os.utime(old, (two_days_ago, two_days_ago))
+        deleted.unlink()
+        sessions = self.sessions()
+        self.assertNotIn("old1", sessions)
+        self.assertNotIn("titled", sessions)
+        self.assertFalse({old, deleted} & sb._title_cache.keys())
+
     def test_titles_and_cwd(self):
         sessions = self.sessions()
         self.assertEqual({k for k, s in sessions.items() if s["state"] == "recent"},
@@ -93,6 +120,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sorted((a["running"], a["description"] or "") for a in sessions["live1"]["agents"]),
                          [(False, ""), (True, "find X")])
         self.assertEqual([a["description"] for a in sessions["oc1"]["agents"]], ["sub"])
+        jsonl(self.cfg / "projects/-w/old1/subagents/agent-c.jsonl", [{"type": "user"}])
+        (self.cfg / "projects/-w/old1/subagents/agent-c.meta.json").write_text("{}")  # its session died
+        self.assertEqual([a["running"] for a in self.sessions()["old1"]["agents"]], [False])
 
     def test_symlinked_projects_scanned_once(self):
         pro = self.tmp / ".claude-pro"
@@ -111,6 +141,10 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sessions["inrepo"]["project"], str(self.repo))
         self.assertEqual(sessions["renamed"]["project"], str(self.repo))
         self.assertEqual(sessions["old1"]["project"], "/w")
+        aliases = {"/old": "/new"}
+        self.assertEqual([sb.apply_alias(c, aliases) for c in ("/old", "/old/a", "/older/a")],
+                         ["/new", "/new/a", "/older/a"])
+        self.assertEqual(sb.project_of(None), "?")
 
     def test_opencode(self):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")
@@ -133,6 +167,9 @@ class KeyTest(unittest.TestCase):
             self.assertEqual(e.exception.code, 403)
         self.assertEqual(urlopen(Request(url, headers={"X-Key": "s3cret"})).status, 200)
         self.assertEqual(urlopen(url + "?key=s3cret").status, 200)
+        with self.assertRaises(HTTPError) as e:
+            urlopen(url + "nope?key=s3cret")
+        self.assertEqual(e.exception.code, 404)
 
 
 if __name__ == "__main__":

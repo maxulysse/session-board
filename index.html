@@ -96,7 +96,7 @@
   <h1>Session board</h1>
   <nav><button data-scope="now">Now</button> <button data-scope="history">History</button></nav>
   <label class="switch">Map <input type="checkbox" role="switch" id="kanban" aria-label="Kanban layout"><span></span> Kanban</label>
-  <span class="legend"><i style="background:var(--wait)"></i>waiting on you<i style="background:var(--busy)"></i>working<i style="background:var(--agent)"></i>agent<i style="background:var(--past)"></i>finished</span>
+  <span class="legend"><i style="background:var(--wait)"></i>waiting on you<i style="background:var(--busy)"></i>working<i style="background:var(--agent)"></i>agent running<i style="background:var(--past)"></i>finished</span>
   <span id="meta">loading…</span>
 </header>
 <main id="view"></main>
@@ -351,7 +351,9 @@ async function poll() {
   }
 }
 poll();
-setInterval(poll, 5000);
+const tick = () => document.hidden || poll();  // no scans while the tab is hidden
+setInterval(tick, 5000);
+document.addEventListener("visibilitychange", tick);
 </script>
 </body>
 </html>

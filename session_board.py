@@ -18,6 +18,7 @@ import sqlite3
 import time
 import webbrowser
 from contextlib import closing
+from fnmatch import fnmatch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -26,6 +27,7 @@ HOME = Path.home()
 PAGE = Path(__file__).with_name("index.html")
 OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
 ALIASES = HOME / ".config/session-board/aliases.json"
+IGNORE = HOME / ".config/session-board/ignore.json"
 _title_cache = {}
 
 
@@ -182,15 +184,18 @@ def recent_opencode(db, since):
             for sid, parent, title, directory, updated in rows if parent is None]
 
 
-def load_aliases(path=ALIASES):
-    """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
+def read_config(path, default):
+    """JSON from path, or default when the file is missing, broken or of another type."""
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in raw.items()}
+        return default
+    return raw if isinstance(raw, type(default)) else default
+
+
+def load_aliases(path=ALIASES):
+    """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
+    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in read_config(path, {}).items()}
 
 
 def apply_alias(cwd, aliases):
@@ -200,23 +205,46 @@ def apply_alias(cwd, aliases):
     return cwd
 
 
+def load_ignore(path=IGNORE):
+    """{"folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"]}: a test for sessions to leave off the board.
+
+    The test takes a session id and its folder after aliases; a folder pattern also covers its subfolders."""
+    raw = read_config(path, {})
+    strings = lambda v: [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    folders = [os.path.expanduser(f).rstrip("/") for f in strings(raw.get("folders"))]
+    ids = set(strings(raw.get("sessions")))
+
+    def ignored(sid, folder):
+        if sid in ids:
+            return True
+        return bool(folder) and any(fnmatch(folder, f) or fnmatch(folder, f + "/*") for f in folders)
+    return ignored
+
+
 def project_of(cwd):
-    """The git work tree holding cwd (a worktree is its own project), else cwd itself."""
+    """The outermost git work tree holding cwd, else cwd itself.
+
+    A checkout nested in a repo, like Delta's .delta/worktrees/<id>/<repo>, joins that repo."""
     if not cwd:
         return "?"
     p = Path(cwd)
-    return next((str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME), cwd)
+    repos = [str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME]
+    return repos[-1] if repos else cwd
 
 
-def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES):
+def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES, ignore_file=IGNORE):
     """Every session to show: state is waiting, working or recent; time is when that state began."""
     now = time.time()
     since = now - days * 86400
-    sessions = claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since)
+    aliases = load_aliases(aliases_file)  # config is read every time, so edits apply without a restart
+    ignored = load_ignore(ignore_file)
+    sessions = []
+    for s in claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since):
+        folder = apply_alias(s["cwd"], aliases) if s["cwd"] else None
+        if not ignored(s["id"], folder):
+            s["project"] = project_of(folder)
+            sessions.append(s)
     sessions.sort(key=lambda s: -(s["time"] or 0))
-    aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
-    for s in sessions:
-        s["project"] = project_of(apply_alias(s["cwd"], aliases) if s["cwd"] else None)
     return {"now": now, "home": str(HOME), "days": days, "sessions": sessions}
 
 

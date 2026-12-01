@@ -10,11 +10,17 @@
 - Claude Code subagents and opencode subsessions shown per session
 - Folder aliases in `~/.config/session-board/aliases.json` for renamed folders
 - MIT license
+- Filter box for projects and sessions; sortable project table beside the map
+- Ignore list in `~/.config/session-board/ignore.json` for folders and session ids
+- Light/dark theme switch; follows the system until used
 
 ### Changed
 
 - Page polls only while its tab is visible
 - Legend labels blue dots "agent running"
+- Legend shows only what the current scope draws
+- Kanban columns wrap on narrow screens
+- Checkouts nested in a repo, like Delta's, join that repo's project
 - Simplify session data sent to the page; board is unchanged
 
 ### Fixed

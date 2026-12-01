@@ -59,6 +59,7 @@ class SnapshotTest(unittest.TestCase):
         jsonl(cfg / "projects/-r/inrepo.jsonl", [{"type": "user", "cwd": str(self.repo / "sub"), "message": {"content": "x"}}])
         jsonl(cfg / "projects/-old/renamed.jsonl", [{"type": "user", "cwd": "/old/sub", "message": {"content": "y"}}])
         self.aliases = self.tmp / "aliases.json"
+        self.ignore = self.tmp / "ignore.json"
 
         self.db = self.tmp / "opencode.db"
         con = sqlite3.connect(self.db)
@@ -73,7 +74,8 @@ class SnapshotTest(unittest.TestCase):
         con.close()
 
     def sessions(self, config_dirs=None):
-        snap = sb.snapshot(config_dirs or [self.cfg], days=1, opencode_db=self.db, aliases_file=self.aliases)
+        snap = sb.snapshot(config_dirs or [self.cfg], days=1, opencode_db=self.db, aliases_file=self.aliases,
+                           ignore_file=self.ignore)
         return {s["id"]: s for s in snap["sessions"]}
 
     def test_live_sessions(self):
@@ -145,6 +147,19 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([sb.apply_alias(c, aliases) for c in ("/old", "/old/a", "/older/a")],
                          ["/new", "/new/a", "/older/a"])
         self.assertEqual(sb.project_of(None), "?")
+        nested = self.repo / ".delta/worktrees/x/repo"
+        nested.mkdir(parents=True)
+        (nested / ".git").write_text("gitdir: /elsewhere")
+        self.assertEqual(sb.project_of(str(nested / "sub")), str(self.repo))
+
+    def test_ignore(self):
+        everything = set(self.sessions())
+        for bad in ("{bad", "[]", '{"folders": "/w", "sessions": "x"}', '{"sessions": [{}]}'):
+            self.ignore.write_text(bad)
+            self.assertEqual(set(self.sessions()), everything)
+        self.ignore.write_text(json.dumps({"folders": [str(self.tmp / "re*")], "sessions": ["titled", "oc1"]}))
+        self.aliases.write_text(json.dumps({"/old": str(self.repo)}))
+        self.assertEqual(set(self.sessions()), {"live1", "old1"})  # inrepo, and renamed through its alias, are in repo/
 
     def test_opencode(self):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")

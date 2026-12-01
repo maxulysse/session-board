@@ -82,7 +82,7 @@ class SnapshotTest(unittest.TestCase):
                          [("live1", "waiting", "claude", 1.0, "Live title")])  # not dead, not reused
 
     def test_shell_status_and_process_start(self):
-        start = Path(f"/proc/{self.claude_pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        start = sb.start_time(self.claude_pid)
         for name, proc_start in (("same", start), ("reused", "1")):
             (self.cfg / f"sessions/{name}.json").write_text(json.dumps(
                 {"pid": self.claude_pid, "sessionId": name, "status": "shell", "procStart": proc_start}))

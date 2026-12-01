@@ -351,8 +351,9 @@ async function poll() {
   }
 }
 poll();
-setInterval(() => document.hidden || poll(), 5000);  // no scans while the tab is hidden
-document.addEventListener("visibilitychange", () => document.hidden || poll());
+const tick = () => document.hidden || poll();  // no scans while the tab is hidden
+setInterval(tick, 5000);
+document.addEventListener("visibilitychange", tick);
 </script>
 </body>
 </html>

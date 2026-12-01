@@ -18,6 +18,7 @@ import sqlite3
 import time
 import webbrowser
 from contextlib import closing
+from fnmatch import fnmatch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -26,6 +27,7 @@ HOME = Path.home()
 PAGE = Path(__file__).with_name("index.html")
 OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
 ALIASES = HOME / ".config/session-board/aliases.json"
+IGNORE = HOME / ".config/session-board/ignore.json"
 _title_cache = {}
 
 
@@ -200,19 +202,43 @@ def apply_alias(cwd, aliases):
     return cwd
 
 
+def load_ignore(path=IGNORE):
+    """{"folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"]}: sessions to leave off the board."""
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return [], set()
+    if not isinstance(raw, dict):
+        return [], set()
+    folders, ids = raw.get("folders"), raw.get("sessions")
+    return ([os.path.expanduser(f).rstrip("/") for f in folders if isinstance(f, str)] if isinstance(folders, list) else [],
+            {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set())
+
+
+def ignored(s, folders, ids):
+    """A folder pattern also covers its subfolders."""
+    cwd = s["cwd"]
+    return s["id"] in ids or bool(cwd) and any(fnmatch(cwd, f) or fnmatch(cwd, f + "/*") for f in folders)
+
+
 def project_of(cwd):
-    """The git work tree holding cwd (a worktree is its own project), else cwd itself."""
+    """The outermost git work tree holding cwd, else cwd itself.
+
+    A checkout nested in a repo, like Delta's .delta/worktrees/<id>/<repo>, joins that repo."""
     if not cwd:
         return "?"
     p = Path(cwd)
-    return next((str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME), cwd)
+    repos = [str(d) for d in (p, *p.parents) if (d / ".git").exists() and d != HOME]
+    return repos[-1] if repos else cwd
 
 
-def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES):
+def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES, ignore_file=IGNORE):
     """Every session to show: state is waiting, working or recent; time is when that state began."""
     now = time.time()
     since = now - days * 86400
-    sessions = claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since)
+    folders, ids = load_ignore(ignore_file)  # like aliases, read every time
+    sessions = [s for s in claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since)
+                if not ignored(s, folders, ids)]
     sessions.sort(key=lambda s: -(s["time"] or 0))
     aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
     for s in sessions:

@@ -153,11 +153,13 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sb.project_of(str(nested / "sub")), str(self.repo))
 
     def test_ignore(self):
+        everything = set(self.sessions())
         for bad in ("{bad", "[]", '{"folders": "/w", "sessions": "x"}', '{"sessions": [{}]}'):
             self.ignore.write_text(bad)
-            self.assertEqual(sb.load_ignore(self.ignore), ([], set()))
-        self.ignore.write_text(json.dumps({"folders": ["/ol*", str(self.repo)], "sessions": ["titled", "oc1"]}))
-        self.assertEqual(set(self.sessions()), {"live1", "old1"})  # renamed: /old/sub; inrepo: repo/sub
+            self.assertEqual(set(self.sessions()), everything)
+        self.ignore.write_text(json.dumps({"folders": [str(self.tmp / "re*")], "sessions": ["titled", "oc1"]}))
+        self.aliases.write_text(json.dumps({"/old": str(self.repo)}))
+        self.assertEqual(set(self.sessions()), {"live1", "old1"})  # inrepo, and renamed through its alias, are in repo/
 
     def test_opencode(self):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")

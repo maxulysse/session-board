@@ -184,15 +184,18 @@ def recent_opencode(db, since):
             for sid, parent, title, directory, updated in rows if parent is None]
 
 
-def load_aliases(path=ALIASES):
-    """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
+def read_config(path, default):
+    """JSON from path, or default when the file is missing, broken or of another type."""
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in raw.items()}
+        return default
+    return raw if isinstance(raw, type(default)) else default
+
+
+def load_aliases(path=ALIASES):
+    """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
+    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in read_config(path, {}).items()}
 
 
 def apply_alias(cwd, aliases):
@@ -203,22 +206,19 @@ def apply_alias(cwd, aliases):
 
 
 def load_ignore(path=IGNORE):
-    """{"folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"]}: sessions to leave off the board."""
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return [], set()
-    if not isinstance(raw, dict):
-        return [], set()
-    folders, ids = raw.get("folders"), raw.get("sessions")
-    return ([os.path.expanduser(f).rstrip("/") for f in folders if isinstance(f, str)] if isinstance(folders, list) else [],
-            {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set())
+    """{"folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"]}: a test for sessions to leave off the board.
 
+    The test takes a session id and its folder after aliases; a folder pattern also covers its subfolders."""
+    raw = read_config(path, {})
+    strings = lambda v: [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    folders = [os.path.expanduser(f).rstrip("/") for f in strings(raw.get("folders"))]
+    ids = set(strings(raw.get("sessions")))
 
-def ignored(s, folders, ids):
-    """A folder pattern also covers its subfolders."""
-    cwd = s["cwd"]
-    return s["id"] in ids or bool(cwd) and any(fnmatch(cwd, f) or fnmatch(cwd, f + "/*") for f in folders)
+    def ignored(sid, folder):
+        if sid in ids:
+            return True
+        return bool(folder) and any(fnmatch(folder, f) or fnmatch(folder, f + "/*") for f in folders)
+    return ignored
 
 
 def project_of(cwd):
@@ -236,13 +236,15 @@ def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES, i
     """Every session to show: state is waiting, working or recent; time is when that state began."""
     now = time.time()
     since = now - days * 86400
-    folders, ids = load_ignore(ignore_file)  # like aliases, read every time
-    sessions = [s for s in claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since)
-                if not ignored(s, folders, ids)]
+    aliases = load_aliases(aliases_file)  # config is read every time, so edits apply without a restart
+    ignored = load_ignore(ignore_file)
+    sessions = []
+    for s in claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since):
+        folder = apply_alias(s["cwd"], aliases) if s["cwd"] else None
+        if not ignored(s["id"], folder):
+            s["project"] = project_of(folder)
+            sessions.append(s)
     sessions.sort(key=lambda s: -(s["time"] or 0))
-    aliases = load_aliases(aliases_file)  # read every time, so edits apply without a restart
-    for s in sessions:
-        s["project"] = project_of(apply_alias(s["cwd"], aliases) if s["cwd"] else None)
     return {"now": now, "home": str(HOME), "days": days, "sessions": sessions}
 
 

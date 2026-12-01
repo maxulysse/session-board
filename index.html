@@ -4,20 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Session board</title>
-<script>  // before the first paint, so a saved theme does not flash the system one
-  try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
+<script>  // before the first paint: the saved theme, else the system's
+  const savedTheme = () => { try { const t = localStorage.getItem("theme"); return t === "light" || t === "dark" ? t : null; } catch { return null; } };
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  document.documentElement.dataset.theme = savedTheme() || (systemDark.matches ? "dark" : "light");
 </script>
 <style>
   :root {
     --bg: #f5f5f4; --card: #ffffff; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
     --wait: #d97706; --busy: #16a34a; --past: #a8a29e; --hub: #e7e5e4; --agent: #2563eb; color-scheme: light;
-  }
-  /* the theme switch sets data-theme; without it the page follows the system */
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --bg: #0c0a09; --card: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #292524;
-      --wait: #fbbf24; --busy: #4ade80; --past: #57534e; --hub: #292524; --agent: #60a5fa; color-scheme: dark;
-    }
   }
   :root[data-theme="dark"] {
     --bg: #0c0a09; --card: #1c1917; --fg: #f5f5f4; --muted: #a8a29e; --line: #292524;
@@ -26,7 +21,7 @@
   body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 20px; margin-bottom: 14px; }
   h1 { font-size: 18px; margin: 0; }
-  header button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+  nav button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); padding: 4px 12px; border-radius: 999px; cursor: pointer; }
   nav button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   .switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
   .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -136,14 +131,14 @@ const [hScope, hLayout] = location.hash.slice(1).split("/");
 let scope = hScope === "history" ? "history" : "now", layout = hLayout === "kanban" ? "kanban" : "map", last = null;
 let selected = null;  // project shown in the map's side panel
 const expanded = new Set();  // projects whose full session list is shown; survives the 5 s re-render
-let sort = "recent", dir = 1;  // the map's project table: column, and -1 when reversed
+let sort = "recent", dir = -1;  // the map's project table: column, and 1 ascending or -1 descending
 document.getElementById("view").addEventListener("keydown", e => {
   if ((e.key === "Enter" || e.key === " ") && e.target.matches("g.proj")) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent("click", {bubbles: true})); }
 });
 document.getElementById("view").addEventListener("click", e => {
   const sb = e.target.closest("[data-sort]");
   if (sb) {
-    dir = sort === sb.dataset.sort ? -dir : 1;
+    dir = sort === sb.dataset.sort ? -dir : COLUMNS[sb.dataset.sort].first;
     sort = sb.dataset.sort;
     return render();
   }
@@ -166,21 +161,27 @@ const fit = (t, n) => t.length > n ? t.slice(0, Math.max(1, Math.floor(n) - 1)) 
 const timeAgo = (s, now) => s.time ? ago(now - s.time) : "";  // a live session's status time can be missing
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const latest = ss => Math.max(...ss.map(s => s.time || 0));
-// project table columns, each with its default order: A to Z, most sessions, newest
-const SORTS = {
-  name: ["Project", (a, b) => base(a[0]).localeCompare(base(b[0]))],
-  sessions: ["Sessions", (a, b) => b[1].length - a[1].length],
-  recent: ["Last used", (a, b) => latest(b[1]) - latest(a[1])],
+// project table columns: cmp sorts ascending; first is the direction a first click picks
+const COLUMNS = {
+  name: {label: "Project", cmp: (a, b) => base(a[0]).localeCompare(base(b[0])), first: 1},
+  sessions: {label: "Sessions", cmp: (a, b) => a[1].length - b[1].length, first: -1, num: true},
+  recent: {label: "Last used", cmp: (a, b) => latest(a[1]) - latest(b[1]), first: -1, num: true},
 };
 function projectTable(groups, now) {
-  const th = ([k, [label]]) => {
-    const asc = (k === "name") === (dir > 0), num = k === "name" ? "" : ' class="num"';
-    return `<th${num}${k === sort ? ` aria-sort="${asc ? "ascending" : "descending"}"` : ""}><button type="button" data-sort="${k}">${label}${k === sort ? (asc ? " ↑" : " ↓") : ""}</button></th>`;
-  };
-  const rows = groups.slice().sort((a, b) => dir * SORTS[sort][1](a, b)).map(([p, ss]) =>
-    `<tr><td><a href="#" class="pick" data-project="${esc(p)}" title="${esc(p)}">${esc(base(p))}</a></td>` +
+  const th = ([k, c]) => `<th${c.num ? ' class="num"' : ""}${k === sort ? ` aria-sort="${dir > 0 ? "ascending" : "descending"}"` : ""}>` +
+    `<button type="button" data-sort="${k}" data-focus="sort:${k}">${c.label}${k === sort ? (dir > 0 ? " ↑" : " ↓") : ""}</button></th>`;
+  const rows = groups.slice().sort((a, b) => dir * COLUMNS[sort].cmp(a, b)).map(([p, ss]) =>
+    `<tr><td><a href="#" class="pick" data-project="${esc(p)}" data-focus="pick:${esc(p)}" title="${esc(p)}">${esc(base(p))}</a></td>` +
     `<td class="num">${ss.length}</td><td class="num">${ago(now - latest(ss))}</td></tr>`).join("");
-  return `<table class="projects"><thead><tr>${Object.entries(SORTS).map(th).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+  return `<table class="projects"><thead><tr>${Object.entries(COLUMNS).map(th).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// the line under the header; counts follow the filter
+function metaText(sessions, groups, d, query) {
+  const counts = `${plural(sessions.length, "session")}${scope === "now" ? " running" : ""} in ${plural(groups.length, "project")}`;
+  return (query ? "filtered: " : "") + (scope === "now"
+    ? `${counts} · ${sessions.filter(s => s.state === "waiting").length} waiting · ${new Date(d.now * 1000).toLocaleTimeString()}`
+    : `${counts}, last ${d.days} days, not running`);
 }
 const sw = (cls, text) => `<span><i class="${cls}"></i>${text}</span>`;
 const LEGEND = {
@@ -249,7 +250,7 @@ function globalSvg(groups, now, total) {
       ring++;
     }
     const waiting = ss.some(s => s.state === "waiting");
-    nodes += `<g class="proj${project === selected ? " sel" : ""}${waiting ? " has-wait" : ""}" data-project="${esc(project)}" tabindex="0" role="button" aria-label="${esc(base(project))}, ${plural(ss.length, "session")}">` +
+    nodes += `<g class="proj${project === selected ? " sel" : ""}${waiting ? " has-wait" : ""}" data-project="${esc(project)}" data-focus="proj:${esc(project)}" tabindex="0" role="button" aria-label="${esc(base(project))}, ${plural(ss.length, "session")}">` +
       `<title>${esc(base(project))}: ${plural(ss.length, "session")}</title><circle cx="${px}" cy="${py}" r="${pr}"/>` +
       `<text class="pn" x="${px}" y="${py + 4}" text-anchor="middle">${ss.length}</text></g>`;
     // project name, horizontal, on the inner side of the project (the middle of the ring is empty)
@@ -317,18 +318,17 @@ function tile(project, sessions, now, home, list) {
   const open = expanded.has(project);
   const items = list ? "<ul>" + sessions.slice(0, open ? undefined : 8).map(s =>
     `<li><span>${esc(s.name || "(untitled)")}${s.agents.length ? ` <span class="age">+${s.agents.length}</span>` : ""}</span><span class="age">${timeAgo(s, now)}</span></li>`).join("") +
-    (sessions.length > 8 ? `<li><a href="#" class="more" data-project="${esc(project)}" aria-expanded="${open}">${open ? "show less" : `+${sessions.length - 8} more`}</a></li>` : "") + "</ul>" : "";
+    (sessions.length > 8 ? `<li><a href="#" class="more" data-project="${esc(project)}" data-focus="more:${esc(project)}" aria-expanded="${open}">${open ? "show less" : `+${sessions.length - 8} more`}</a></li>` : "") + "</ul>" : "";
   const path = home && project.startsWith(home) ? "~" + project.slice(home.length) : project;
   return `<section class="tile${waiting ? " has-wait" : ""}"><h3 title="${esc(path)}">${esc(base(project))}</h3>
     <div class="counts">${counts}</div>${projectSvg(sessions, now)}${items}</section>`;
 }
 
-// The 5 s refresh replaces the view's HTML, so the focused element is refocused in the new one.
+// The 5 s refresh replaces the view's HTML, so the focused control (by its data-focus key) is refocused in the new one.
 function redraw(html) {
-  const view = document.getElementById("view"), f = document.activeElement, inside = view.contains(f);
+  const view = document.getElementById("view"), f = document.activeElement, key = view.contains(f) && f.dataset.focus;
   view.innerHTML = html;
-  if (inside) [...view.querySelectorAll("[data-project], [data-sort]")]
-    .find(e => e.tagName === f.tagName && e.classList[0] === f.classList[0] && e.dataset.project === f.dataset.project && e.dataset.sort === f.dataset.sort)?.focus();
+  if (key) [...view.querySelectorAll("[data-focus]")].find(e => e.dataset.focus === key)?.focus();
 }
 
 function render() {
@@ -351,9 +351,7 @@ function render() {
       : `<div class="hint">Click a project to see its sessions. Click a column to sort; again to reverse.${projectTable(groups, d.now)}</div>`;
     redraw(`<div class="mapview">${globalSvg(groups, d.now, sessions.length)}<aside>${side}</aside></div>`);
   }
-  document.getElementById("meta").textContent = (query ? "filtered: " : "") + (scope === "now"
-    ? `${plural(sessions.length, "session")} running in ${plural(groups.length, "project")} · ${sessions.filter(s => s.state === "waiting").length} waiting · ${new Date(d.now * 1000).toLocaleTimeString()}`
-    : `${plural(sessions.length, "session")} in ${plural(groups.length, "project")}, last ${d.days} days, not running`);
+  document.getElementById("meta").textContent = metaText(sessions, groups, d, query);
 }
 
 function card(s, now) {
@@ -401,16 +399,15 @@ document.getElementById("kanban").onchange = e => setView(scope, e.target.checke
 setView(scope, layout);
 document.getElementById("q").oninput = render;
 
-// theme: follows the system until switched; the choice is remembered per browser and port
-const dark = document.getElementById("dark"), system = matchMedia("(prefers-color-scheme: dark)");
-const showTheme = () => dark.checked = (document.documentElement.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+// theme switch: a saved choice wins, remembered per browser and port; until then the page follows the system
+const dark = document.getElementById("dark");
+const setTheme = t => { document.documentElement.dataset.theme = t; dark.checked = t === "dark"; };
 dark.onchange = () => {
-  const t = dark.checked ? "dark" : "light";
-  document.documentElement.dataset.theme = t;
-  try { localStorage.setItem("theme", t); } catch {}
+  setTheme(dark.checked ? "dark" : "light");
+  try { localStorage.setItem("theme", document.documentElement.dataset.theme); } catch {}
 };
-system.addEventListener("change", showTheme);
-showTheme();
+systemDark.addEventListener("change", e => savedTheme() || setTheme(e.matches ? "dark" : "light"));
+setTheme(document.documentElement.dataset.theme);
 
 async function poll() {
   try {

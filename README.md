@@ -30,7 +30,7 @@ Renamed a folder? Map the old path to the new one in `~/.config/session-board/al
 { "~/workspace/old-name": "~/workspace/new-name" }
 ```
 
-Hide sessions in `~/.config/session-board/ignore.json`: folder patterns (a folder includes its subfolders) and session ids, shown in each session's tooltip:
+Hide sessions in `~/.config/session-board/ignore.json`: folder patterns, matched after aliases (a folder includes its subfolders), and session ids, shown in each session's tooltip:
 
 ```json
 { "folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"] }

@@ -13,21 +13,21 @@ Linux or macOS, Python 3.10 or newer. No dependencies.
 Try it without installing, with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uvx --from git+https://github.com/maxulysse/session-board session-board
+uvx session-board
 ```
 
-`uvx` reuses the copy it downloaded first; add `--refresh` to get the latest version.
+`uvx` reuses the copy it downloaded first; `uvx session-board@latest` gets the newest release.
 
 Install the `session-board` command, with uv or [pipx](https://pipx.pypa.io/):
 
 ```sh
-uv tool install git+https://github.com/maxulysse/session-board
-pipx install git+https://github.com/maxulysse/session-board
+uv tool install session-board
+pipx install session-board
 ```
 
 Update with `uv tool upgrade session-board` or `pipx upgrade session-board`; uninstall with `uv tool uninstall session-board` or `pipx uninstall session-board`.
 
-From a clone, no install needed:
+Unreleased changes: `uvx --from git+https://github.com/maxulysse/session-board session-board`, or from a clone, no install needed:
 
 ```sh
 git clone https://github.com/maxulysse/session-board

@@ -1,20 +1,52 @@
-<img src="logo.svg" width="96" alt="">
+<img src="https://raw.githubusercontent.com/maxulysse/session-board/main/logo.svg" width="96" alt="">
 
 # session-board
 
 Local browser view of Claude Code and opencode sessions on this machine: who is waiting on you, what is working, and what ran recently.
 
-Linux and macOS, Python 3.10+, no dependencies.
+![Map view: projects with their running sessions; amber ones wait on you](https://raw.githubusercontent.com/maxulysse/session-board/main/docs/map.png)
 
-![Map view: projects with their running sessions; amber ones wait on you](docs/map.png)
+## Install
+
+Linux or macOS, Python 3.10 or newer. No dependencies.
+
+Try it without installing, with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uvx --from git+https://github.com/maxulysse/session-board session-board   # or: pipx install git+https://github.com/maxulysse/session-board
-session-board                          # opens a browser tab; Ctrl-C to stop
+uvx --from git+https://github.com/maxulysse/session-board session-board
+```
+
+`uvx` reuses the copy it downloaded first; add `--refresh` to get the latest version.
+
+Install the `session-board` command, with uv or [pipx](https://pipx.pypa.io/):
+
+```sh
+uv tool install git+https://github.com/maxulysse/session-board
+pipx install git+https://github.com/maxulysse/session-board
+```
+
+Update with `uv tool upgrade session-board` or `pipx upgrade session-board`; uninstall with `uv tool uninstall session-board` or `pipx uninstall session-board`.
+
+From a clone, no install needed:
+
+```sh
+git clone https://github.com/maxulysse/session-board
+cd session-board
+python3 -m session_board
+```
+
+## Usage
+
+```sh
+session-board                                 # opens the board in your browser; Ctrl-C to stop
 session-board --no-open --port 8765 --days 7
 ```
 
-From a clone: `python3 -m session_board`.
+- `--port N`: port to listen on; default, a free one
+- `--days N`: how far back History goes; default 14
+- `--no-open`: print the URL instead of opening a browser
+
+On a remote machine, run `session-board --no-open --port 8765` there and `ssh -L 8765:127.0.0.1:8765 <host>` locally, then open the printed URL.
 
 ## What it reads
 
@@ -36,12 +68,12 @@ The page refreshes every 5 s while its tab is visible. Pick what to show (**Now*
 
 - **Now**: running sessions. Sessions that are not `busy` or running a shell command are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
 - **History**: sessions of the last `--days` that are no longer running, fading with age.
-- **Map**: one graph of everything: projects (the outermost git work tree around the session's folder, so checkouts nested in a repo, like Delta's, join that repo) on a ring, their sessions fanned out behind them. The side table lists projects: click a column to sort, again to reverse; click a project for its details.
+- **Map**: one graph of everything: projects (the outermost git work tree around the session's folder, so a checkout nested inside a repo joins it) on a ring, their sessions fanned out behind them. The side table lists projects: click a column to sort, again to reverse; click a project for its details.
 - **Kanban**: one card per session. Now has columns waiting on you and working; History has today, yesterday, this week and older.
 
-![Kanban view: sessions waiting on you and working](docs/kanban.png)
+![Kanban view: sessions waiting on you and working](https://raw.githubusercontent.com/maxulysse/session-board/main/docs/kanban.png)
 
-The tab's icon shows how many sessions wait on you (amber), or none (green); grey on History.
+The tab icon counts the sessions waiting on you (amber), turns green when none wait, and grey on History.
 
 The filter box keeps sessions whose title, project or folder contains its text. The sun/moon switch picks a light or dark theme; until you use it, the page follows the system.
 

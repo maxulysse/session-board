@@ -138,7 +138,7 @@
 <main id="view"></main>
 <script>
 const key = new URLSearchParams(location.search).get("key");
-// favicon: on Now, a green light, or while sessions wait on you, an amber one with their count, like a mail count; on History, a grey one
+// favicon, like a mail count: amber with the number of sessions waiting on you, green when none wait, grey on History
 let shown = null;
 function setIcon(state) {  // a waiting count, or "history"
   if (state === shown) return;
@@ -199,7 +199,7 @@ function projectTable(groups, now) {
   return `<table class="projects"><thead><tr>${Object.entries(COLUMNS).map(th).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-// the line under the header; counts follow the filter
+// the status line; counts follow the filter
 function metaText(sessions, groups, d, query) {
   const projects = plural(groups.length, "project");
   return (query ? "filtered: " : "") + (scope === "now"

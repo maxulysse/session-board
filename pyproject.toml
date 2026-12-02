@@ -9,6 +9,22 @@ description = "Local browser view of Claude Code and opencode sessions"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [{ name = "Maxime U Garcia" }]
+keywords = ["claude-code", "opencode", "dashboard", "sessions"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/maxulysse/session-board"
+Issues = "https://github.com/maxulysse/session-board/issues"
+Changelog = "https://github.com/maxulysse/session-board/blob/main/CHANGELOG.md"
 
 [project.scripts]
 session-board = "session_board:main"

@@ -8,16 +8,16 @@
 - **Now** and **History** scopes, each as a **Map** or **Kanban** view
 - Sessions grouped by project: the outermost git work tree, so nested checkouts join their repo
 - Claude Code subagents and opencode subsessions shown per session
-- Folder aliases in `~/.config/session-board/aliases.json` for renamed folders
+- Folder aliases in `aliases.json` for renamed folders
 - MIT license
 - README screenshots of the Map and Kanban views
 - Logo: one light cycling through waiting (pulsing amber), working and ended
 - Favicon: amber light counting waiting sessions, else green; grey on History
 - Filter box for projects and sessions; sortable project table beside the map
-- Ignore list in `~/.config/session-board/ignore.json` for folders and session ids
+- Ignore list in `ignore.json` for folders and session ids
 - Light/dark theme switch; follows the system until used
 - Link to the GitHub repository in the page header
-- `session-board` command, installable with `uvx` or `pipx`
-- `$CLAUDE_CONFIG_DIR`, `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` are honored
+- `session-board` command, installable with uv or pipx
+- Honors `$CLAUDE_CONFIG_DIR`, `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME`
 - CI tests on Linux and macOS, Python 3.10 and 3.13
 

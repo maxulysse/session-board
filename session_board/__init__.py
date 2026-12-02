@@ -1,9 +1,9 @@
 """Local browser view of Claude Code and opencode sessions.
 
-    python3 session_board.py [--port N] [--days N] [--no-open]
+    session-board [--port N] [--days N] [--no-open]
 
-Reads only local files: live sessions from ~/.claude*/sessions/*.json,
-transcripts from ~/.claude*/projects, opencode sessions from its SQLite DB
+Reads only local files: live sessions from <config>/sessions/*.json and transcripts
+from <config>/projects, for ~/.claude* and $CLAUDE_CONFIG_DIR; opencode sessions from its SQLite DB
 (read-only). Serves one page on 127.0.0.1; every request needs the random key
 printed in the URL.
 """
@@ -14,9 +14,8 @@ import hmac
 import json
 import os
 import secrets
-import signal
 import sqlite3
-import tempfile
+import sys
 import time
 import webbrowser
 from contextlib import closing
@@ -27,9 +26,10 @@ from urllib.parse import parse_qs, urlsplit
 
 HOME = Path.home()
 PAGE = Path(__file__).with_name("index.html")
-OPENCODE_DB = HOME / ".local/share/opencode/opencode.db"
-ALIASES = HOME / ".config/session-board/aliases.json"
-IGNORE = HOME / ".config/session-board/ignore.json"
+OPENCODE_DB = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "opencode/opencode.db"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "session-board"
+ALIASES = CONFIG / "aliases.json"
+IGNORE = CONFIG / "ignore.json"
 _title_cache = {}
 
 
@@ -278,8 +278,18 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, b"not found")
 
 
+def config_dirs():
+    """Claude Code config folders: ~/.claude*, and $CLAUDE_CONFIG_DIR if set."""
+    dirs = set(HOME.glob(".claude*"))
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        dirs.add(Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser())
+    return sorted(d for d in dirs if (d / "projects").is_dir())
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    if os.name == "nt":  # os.kill(pid, 0) in pid_alive ends the process on Windows
+        sys.exit("session-board runs on Linux and macOS")
+    p = argparse.ArgumentParser(prog="session-board", description=__doc__.splitlines()[0])
     p.add_argument("--port", type=int, default=0, help="default: a free port")
     p.add_argument("--days", type=float, default=14, help="how far back recent sessions go")
     p.add_argument("--no-open", action="store_true", help="print the URL, do not open a browser")
@@ -287,25 +297,12 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.key = secrets.token_urlsafe(24)
     server.days = args.days
-    server.config_dirs = sorted(d for d in HOME.glob(".claude*") if (d / "projects").is_dir())
+    server.config_dirs = config_dirs()
     url = f"http://127.0.0.1:{server.server_address[1]}/?key={server.key}"
     print(url, flush=True)
     if not args.no_open:
-        # a private redirect page, so the key stays out of the browser's command line, which every user can read
-        fd, redirect = tempfile.mkstemp(prefix=".session-board-", suffix=".html", dir=HOME)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(f'<meta http-equiv="refresh" content="0;url={url}">')
-        webbrowser.open(Path(redirect).as_uri())
-    for sig in (signal.SIGTERM, signal.SIGHUP):  # stop like Ctrl-C, so the redirect page is removed
-        signal.signal(sig, signal.default_int_handler)
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
-    finally:
-        if not args.no_open:
-            os.unlink(redirect)
-
-
-if __name__ == "__main__":
-    main()

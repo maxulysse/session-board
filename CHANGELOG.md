@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-02)
 
 ### Added
 
@@ -13,6 +13,9 @@
 - Filter box for projects and sessions; sortable project table beside the map
 - Ignore list in `~/.config/session-board/ignore.json` for folders and session ids
 - Light/dark theme switch; follows the system until used
+- `session-board` command, installable with `uvx` or `pipx`
+- `$CLAUDE_CONFIG_DIR`, `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME` are honored
+- CI tests on Linux and macOS, Python 3.10 and 3.13
 
 ### Changed
 
@@ -22,6 +25,8 @@
 - Kanban columns wrap on narrow screens
 - Checkouts nested in a repo, like Delta's, join that repo's project
 - Simplify session data sent to the page; board is unchanged
+- Code moves into the `session_board` package; run it with `python3 -m session_board`
+- Exits with a message on Windows, which is not supported
 
 ### Fixed
 
@@ -35,5 +40,4 @@
 - Project table leaves "Last used" blank for sessions without a time
 - Unreadable transcripts are skipped instead of stopping the board
 - Agents of a resumed session's dead run no longer show as running
-- Browser opens a private redirect page, keeping the key off its command line
 - Simplify `pid_alive` fallback; behavior is unchanged

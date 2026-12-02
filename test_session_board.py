@@ -9,10 +9,13 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import session_board as sb
+
+PROC = Path("/proc/self").exists()  # PID-reuse checks need /proc (Linux)
 
 
 def jsonl(path, records):
@@ -24,7 +27,7 @@ class SnapshotTest(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tmp.name).resolve()  # macOS: /var is a symlink, and projects folders are resolved
         claude = subprocess.Popen(["claude", "30"], executable=shutil.which("sleep"))  # a process named claude
         self.addCleanup(claude.kill)
         self.claude_pid = claude.pid
@@ -34,8 +37,9 @@ class SnapshotTest(unittest.TestCase):
             {"pid": claude.pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
         (cfg / "sessions/2.json").write_text(json.dumps(
             {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
-        (cfg / "sessions/3.json").write_text(json.dumps(  # PID reused by another program
-            {"pid": os.getpid(), "sessionId": "reused", "status": "idle"}))
+        if PROC:
+            (cfg / "sessions/3.json").write_text(json.dumps(  # PID reused by another program
+                {"pid": os.getpid(), "sessionId": "reused", "status": "idle"}))
         jsonl(cfg / "projects/-w/live1.jsonl", [{"type": "user", "cwd": "/w", "message": {"content": "hi"}},
                                               {"type": "ai-title", "aiTitle": "Live title"}])
         jsonl(cfg / "projects/-w/old1.jsonl", [
@@ -83,6 +87,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual([(k, s["state"], s["account"], s["time"], s["name"]) for k, s in live.items()],
                          [("live1", "waiting", "claude", 1.0, "Live title")])  # not dead, not reused
 
+    @unittest.skipUnless(PROC, "needs /proc")
     def test_shell_status_and_process_start(self):
         start = sb.start_time(self.claude_pid)
         for name, proc_start in (("same", start), ("reused", "1")):
@@ -163,6 +168,13 @@ class SnapshotTest(unittest.TestCase):
         self.ignore.write_text(json.dumps({"folders": [str(self.tmp / "re*")], "sessions": ["titled", "oc1"]}))
         self.aliases.write_text(json.dumps({"/old": str(self.repo)}))
         self.assertEqual(set(self.sessions()), {"live1", "old1"})  # inrepo, and renamed through its alias, are in repo/
+
+    def test_config_dirs(self):
+        for d in ("home/.claude/projects", "home/.claude-pro/projects", "home/.claude-empty", "custom/projects"):
+            (self.tmp / d).mkdir(parents=True)
+        home = self.tmp / "home"
+        with mock.patch.object(sb, "HOME", home), mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "custom")}):
+            self.assertCountEqual(sb.config_dirs(), [home / ".claude", home / ".claude-pro", self.tmp / "custom"])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads any file")
     def test_unreadable_transcript(self):

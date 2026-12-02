@@ -1,3 +1,5 @@
+<img src="logo.svg" width="96" alt="">
+
 # session-board
 
 Local browser view of Claude Code and opencode sessions on this machine: who is waiting on you, what is working, and what ran recently.

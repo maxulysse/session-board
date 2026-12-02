@@ -10,6 +10,7 @@
 - Claude Code subagents and opencode subsessions shown per session
 - Folder aliases in `~/.config/session-board/aliases.json` for renamed folders
 - MIT license
+- Logo: a two-light board, amber waiting and green working with agents
 - Filter box for projects and sessions; sortable project table beside the map
 - Ignore list in `~/.config/session-board/ignore.json` for folders and session ids
 - Light/dark theme switch; follows the system until used

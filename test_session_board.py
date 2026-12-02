@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import unittest
+from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -190,6 +191,14 @@ class SnapshotTest(unittest.TestCase):
         self.addCleanup((self.cfg / "projects/-w/old1.jsonl").chmod, 0o644)
         self.assertNotIn("old1", self.sessions())
 
+    def test_failing_reader_skips_only_its_tool(self):
+        def broken(root, since):
+            raise TypeError("a new file format")
+        with mock.patch("sys.stderr"):
+            snap = sb.snapshot([(broken, None), (opencode.sessions, self.db)], days=1,
+                               aliases_file=self.aliases, ignore_file=self.ignore)
+        self.assertEqual([s["id"] for s in snap["sessions"]], ["oc1"])
+
     def test_opencode(self):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")
         broken = self.tmp / "broken.db"
@@ -244,6 +253,12 @@ class CopilotTest(unittest.TestCase):
         self.assertEqual(self.sessions()["a"]["state"], "waiting")
         self.events("session.shutdown")
         self.assertEqual(self.sessions()["a"]["state"], "recent")
+
+    def test_bad_time_drops_only_its_row(self):
+        with closing(sqlite3.connect(self.root / "session-store.db")) as con:
+            con.execute("insert into sessions values ('bad', '/x', null, 'github', null, 'Bad', '', '9999-bad')")
+            con.commit()
+        self.assertEqual(set(self.sessions()), {"a"})
 
 
 @unittest.skipUnless(PROC, "needs /proc")
@@ -335,7 +350,7 @@ class VibeTest(unittest.TestCase):
 
 
 class KeyTest(unittest.TestCase):
-    def test_every_request_needs_the_key(self):
+    def test_every_request_but_d3_needs_the_key(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), sb.Handler)
         server.key = "s3cret"
         self.addCleanup(server.server_close)
@@ -348,6 +363,10 @@ class KeyTest(unittest.TestCase):
             self.assertEqual(e.exception.code, 403)
         self.assertEqual(urlopen(Request(url, headers={"X-Key": "s3cret"})).status, 200)
         self.assertEqual(urlopen(url + "?key=s3cret").status, 200)
+        self.assertEqual(urlopen(url + "d3-force.min.js").status, 200)  # public library code: the only route without the key
+        with self.assertRaises(HTTPError) as e:
+            urlopen(url + "api/snapshot")
+        self.assertEqual(e.exception.code, 403)
         with self.assertRaises(HTTPError) as e:
             urlopen(url + "nope?key=s3cret")
         self.assertEqual(e.exception.code, 404)

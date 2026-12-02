@@ -22,10 +22,16 @@ def recent(db, since):
     try:  # a lock, or a schema change in a new Copilot version, must not break the board
         with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
             rows = con.execute("select id, summary, cwd, updated_at from sessions where updated_at >= ?", (after,)).fetchall()
-        return [{"tool": "copilot", "id": sid, "name": summary or None, "cwd": cwd, "state": "recent",
-                 "time": iso_time(updated), "agents": []} for sid, summary, cwd, updated in rows]
-    except (sqlite3.Error, ValueError):
+    except sqlite3.Error:
         return []
+    out = []
+    for sid, summary, cwd, updated in rows:
+        try:
+            out.append({"tool": "copilot", "id": sid, "name": summary or None, "cwd": cwd, "state": "recent",
+                        "time": iso_time(updated), "agents": []})
+        except (ValueError, AttributeError):  # a bad time drops this row only
+            continue
+    return out
 
 
 def state(events):

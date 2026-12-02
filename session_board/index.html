@@ -137,6 +137,7 @@
   <div class="row status"><span id="meta">loading…</span><span class="legend" id="legend"></span></div>
 </header>
 <main id="view"></main>
+<script src="d3-force.min.js"></script>
 <script>
 const key = new URLSearchParams(location.search).get("key");
 // the header wraps to more rows on narrow windows; the views size themselves to the room below it
@@ -185,6 +186,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&
 const base = p => p.replace(/\/+$/, "").split("/").pop() || p;
 const fit = (t, n) => t.length > n ? t.slice(0, Math.max(1, Math.floor(n) - 1)) + "…" : t;
 const timeAgo = (s, now) => s.time ? ago(now - s.time) : "";  // a live session's status time can be missing
+const tilde = (p, home) => home && (p === home || p.startsWith(home + "/")) ? "~" + p.slice(home.length) : p;
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const latest = ss => Math.max(...ss.map(s => s.time || 0));
 // project table columns: cmp sorts ascending; first is the direction a first click picks
@@ -216,21 +218,22 @@ const LEGEND = {
   history: sw("recent", "ended session, fades with age") + sw("agent", "agent"),
 };
 function ago(sec) {
-  if (sec < 60) return Math.round(sec) + "s";
-  if (sec < 3600) return Math.round(sec / 60) + "m";
-  if (sec < 86400) return (sec / 3600).toFixed(1) + "h";
+  // the unit follows the rounded value: 59.6 s is 1m, not 60s
+  if (Math.round(sec) < 60) return Math.round(sec) + "s";
+  if (Math.round(sec / 60) < 60) return Math.round(sec / 60) + "m";
+  if (Math.round(sec / 3600) < 24) return Math.round(sec / 3600) + "h";
   return Math.round(sec / 86400) + "d";
 }
 
-// One session circle with its agents around it; `a` is the direction the agent ring starts from.
-function sessionNode(s, x, y, r, a, now) {
-  const age = timeAgo(s, now);
+// One session circle with its agents around it; `a` is the direction the agent ring starts from; d: the snapshot.
+function sessionNode(s, x, y, r, a, d) {
+  const age = timeAgo(s, d.now);
   const tip = `${s.name || "(untitled)"}\n${base(s.project)} · ${s.tool}${s.account ? " · " + s.account : ""} · ${s.state} ${age}\n${s.cwd ?? ""}\n${s.id}` +
     (s.agents.length ? `\n${plural(s.agents.length, "agent")}: ` + s.agents.map(g => (g.running ? "▶ " : "") + (g.type || "") + (g.description ? " " + g.description : "")).join("; ") : "");
   let g = `<g><title>${esc(tip)}</title>`;
   if (s.state === "waiting") g += `<circle class="pulse" cx="${x}" cy="${y}" r="${r}"/>`;
   // older history sessions fade out, down to 35% at the edge of the window
-  const fade = s.state === "recent" ? Math.max(0.35, 1 - (now - s.time) / (last.days * 86400)) : 1;
+  const fade = s.state === "recent" ? Math.max(0.35, 1 - (d.now - s.time) / (d.days * 86400)) : 1;
   g += `<circle class="${s.state}" cx="${x}" cy="${y}" r="${r}" opacity="${fade.toFixed(2)}"/>`;
   if (s.state !== "recent") g += `<text class="timer" x="${x}" y="${y + 3.5}" text-anchor="middle">${age}</text>`;
   const m = Math.min(s.agents.length, 24), ar = r + 6;
@@ -241,9 +244,8 @@ function sessionNode(s, x, y, r, a, now) {
   return g + "</g>";
 }
 
-// Everything at once: projects on a ring, each project's sessions fanned out behind it.
-// A project's wedge of the circle grows with its session count.
-// Big projects go to the top and bottom, small ones to the sides, where their horizontal names stack without clashing.
+// The order of projects around the map's ring: big projects go to the top and bottom, small ones to the sides,
+// where their horizontal names stack without clashing.
 function ringOrder(groups) {
   const halves = [[], []];
   [...groups].sort((a, b) => b[1].length - a[1].length).forEach((g, i) => halves[i % 2].push(g));
@@ -251,65 +253,97 @@ function ringOrder(groups) {
   return [...bigEnds(halves[0]), ...bigEnds(halves[1])];
 }
 
-function globalSvg(groups, now, total) {
-  groups = ringOrder(groups);
-  const S = 1000, c = S / 2, many = total > 20;
-  const r = many ? 12 : 20, R1 = groups.length === 1 ? 0 : (many ? 270 : 190), R2 = R1 + (many ? 75 : 110), gap = 2 * r + 10;
+// The map: projects on a ring, each with its sessions fanned out behind it and its name on the inner side.
+// A project's wedge grows with its session count. Only names move: d3-force pushes them clear and pulls them back
+// toward their spot (tx, ty). Coordinates are in a 1000 x 1000 square; `box` is the [x, size] of the drawn square.
+function mapLayout(groups, many) {
+  const c = 500, r = many ? 12 : 20, R1 = groups.length === 1 ? 0 : (many ? 270 : 190), R2 = R1 + (many ? 75 : 110), gap = 2 * r + 22;
   const weight = ([, ss]) => ss.length + 1.5;
   const sum = groups.reduce((t, g) => t + weight(g), 0);
-  let links = "", nodes = "", labels = "", start = -Math.PI / 2 - Math.PI * weight(groups[0]) / sum, reach = R1 + 40;
-  const placed = [];
+  let start = -Math.PI / 2 - Math.PI * weight(groups[0]) / sum;
+  // r: the room a circle keeps free of names; a session's covers its agent ring and the top of its tool's name
+  const projects = [], sessions = [], labels = [];
   for (const g of groups) {
     const [project, ss] = g, wedge = (2 * Math.PI * weight(g)) / sum, mid = start + wedge / 2;
-    const px = c + R1 * Math.cos(mid), py = c + R1 * Math.sin(mid), pr = 9 + 4 * Math.sqrt(ss.length);
+    const pr = 9 + 4 * Math.sqrt(ss.length), px = c + R1 * Math.cos(mid), py = c + R1 * Math.sin(mid);
+    const proj = {project, ss, x: px, y: py, pr, r: pr + 4};
+    projects.push(proj);
     // sessions on rings beyond the project, as many per ring as fit in the wedge
     let i = 0, ring = 0;
     while (i < ss.length) {
       const R = R2 + ring * gap, span = Math.max(wedge - 0.04, 0.01);
-      const fit = Math.max(1, Math.floor((span * R) / gap)), k = Math.min(fit, ss.length - i);
+      const perRing = Math.max(1, Math.floor((span * R) / gap)), k = Math.min(perRing, ss.length - i);
       for (let j = 0; j < k; j++, i++) {
         const a = k === 1 ? mid : mid - span / 2 + (span * (j + 0.5)) / k;
-        const x = c + R * Math.cos(a), y = c + R * Math.sin(a);
-        links += `<line class="link" x1="${px}" y1="${py}" x2="${x}" y2="${y}"/>`;
-        nodes += sessionNode(ss[i], x, y, r, a, now) +
-          `<text class="sub" x="${x}" y="${y + r + 16}" text-anchor="middle">${esc(ss[i].tool)}</text>`;  // below the agent ring
-        reach = Math.max(reach, R + 1.8 * r + 2);  // room for the waiting pulse, which grows to 1.8 r, and the tool's name
+        sessions.push({s: ss[i], proj, x: c + R * Math.cos(a), y: c + R * Math.sin(a), r: r + 12});
       }
       ring++;
     }
-    const waiting = ss.some(s => s.state === "waiting");
-    nodes += `<g class="proj${project === selected ? " sel" : ""}${waiting ? " has-wait" : ""}" data-project="${esc(project)}" data-focus="proj:${esc(project)}" tabindex="0" role="button" aria-label="${esc(base(project))}, ${plural(ss.length, "session")}">` +
-      `<title>${esc(base(project))}: ${plural(ss.length, "session")}</title><circle cx="${px}" cy="${py}" r="${pr}"/>` +
-      `<text class="pn" x="${px}" y="${py + 4}" text-anchor="middle">${ss.length}</text></g>`;
-    // project name, horizontal, on the inner side of the project (the middle of the ring is empty)
-    const text = fit(base(project), 26), wide = text.length * 8.2;
-    if (!R1) placed.push({px, py, x: px, y: py - pr - 10, anchor: "middle", text, x0: px - wide / 2, x1: px + wide / 2});
-    else if (Math.abs(Math.sin(mid)) > 0.7) {
-      // near the top or bottom: beside the project, pointing away from the vertical axis
-      const right = Math.cos(mid) >= 0, lx = px + (right ? pr + 6 : -pr - 6), ly = py + 5;
-      placed.push({px, py, x: lx, y: ly, anchor: right ? "start" : "end", text, x0: right ? lx : lx - wide, x1: right ? lx + wide : lx});
-    } else {
-      const right = Math.cos(mid) >= 0, lx = px - Math.cos(mid) * (pr + 8), ly = py - Math.sin(mid) * (pr + 8) + 5;
-      placed.push({px, py, x: lx, y: ly, anchor: right ? "end" : "start", text, x0: right ? lx - wide : lx, x1: right ? lx : lx + wide});
-    }
+    // the name on the inner side, where the ring is empty
+    const text = fit(base(project), 26), w = text.length * 8.2, d = R1 ? pr + 8 + w / 2 * Math.abs(Math.cos(mid)) : 0;
+    const tx = proj.x - Math.cos(mid) * d, ty = R1 ? proj.y - Math.sin(mid) * (pr + 14) : proj.y - pr - 14;
+    labels.push({proj, text, w, h: 18, x: tx, y: ty, tx, ty});
     start += wedge;
   }
-  // nudge overlapping names towards the middle, one line at a time
-  const done = [];
-  for (const l of placed) {
-    const step = l.y < c ? 17 : -17;
-    for (let tries = 0; tries < 12 && done.some(o => o.x0 < l.x1 && l.x0 < o.x1 && Math.abs(o.y - l.y) < 16); tries++) l.y += step;
-    done.push(l);
-    const moved = Math.abs(l.y - l.py) > 30;  // far from its project: draw a leader line
-    if (moved && R1) labels += `<line class="leader" x1="${l.px}" y1="${l.py}" x2="${l.anchor === "end" ? l.x1 + 3 : l.x0 - 3}" y2="${l.y - 5}"/>`;
-    labels += `<text class="plabel" x="${l.x}" y="${l.y}" text-anchor="${l.anchor}">${esc(l.text)}</text>`;
+  // push each name box out of the circles and the other boxes
+  const circles = [...projects, ...sessions];
+  function boxes(alpha) {
+    for (const l of labels) {
+      for (const n of circles) {
+        const [ex, ey] = nearest(l, n.x, n.y), dist = Math.hypot(ex - n.x, ey - n.y);
+        if (dist >= n.r) continue;
+        // away from the circle's middle; with that middle inside the box, along the line between both middles
+        const [ux, uy] = dist ? [ex - n.x, ey - n.y] : [l.x - n.x, l.y - n.y], k = (n.r - dist) * alpha / (Math.hypot(ux, uy) || 1);
+        l.vx += ux * k; l.vy += uy * k;
+      }
+      for (const o of labels) {
+        const ox = (l.w + o.w) / 2 - Math.abs(l.x - o.x), oy = (l.h + o.h) / 2 - Math.abs(l.y - o.y);
+        if (o === l || ox <= 0 || oy <= 0) continue;
+        if (oy < ox) l.vy += Math.sign(l.y - o.y || 1) * oy * alpha; else l.vx += Math.sign(l.x - o.x || 1) * ox * alpha;
+      }
+    }
   }
-  const v = c - reach, w = 2 * reach;  // frame fits the drawing
-  return `<svg class="global" viewBox="${v} ${v} ${w} ${w}" role="img" aria-label="${plural(total, "session")} in ${plural(groups.length, "project")}">${links}${labels}${nodes}</svg>`;
+  const sim = d3.forceSimulation(labels)
+    .force("x", d3.forceX(l => l.tx).strength(0.2))
+    .force("y", d3.forceY(l => l.ty).strength(0.2))
+    .force("boxes", boxes)
+    .stop();
+  for (let t = 0; t < 300; t++) sim.tick();
+  const reach = Math.max(40, ...circles.map(n => Math.max(Math.abs(n.x - c) + n.r, Math.abs(n.y - c) + n.r + 4)),
+    ...labels.map(l => Math.max(Math.abs(l.x - c) + l.w / 2, Math.abs(l.y - c) + l.h)));
+  return {r, projects, sessions, labels, box: [c - reach, 2 * reach]};
+}
+
+// the point of a name box nearest to (x, y)
+const nearest = (l, x, y) => [Math.max(l.x - l.w / 2, Math.min(x, l.x + l.w / 2)), Math.max(l.y - l.h / 2, Math.min(y, l.y + l.h / 2))];
+
+function globalSvg(groups, d, total) {
+  const {r, projects, sessions, labels, box: [v, w]} = mapLayout(ringOrder(groups), total > 20);
+  let links = "", nodes = "", names = "";
+  for (const {s, proj, x, y} of sessions) {
+    links += `<line class="link" x1="${proj.x}" y1="${proj.y}" x2="${x}" y2="${y}"/>`;
+    nodes += sessionNode(s, x, y, r, Math.atan2(y - proj.y, x - proj.x), d) +
+      `<text class="sub" x="${x}" y="${y + r + 16}" text-anchor="middle">${esc(s.tool)}</text>`;  // below the agent ring
+  }
+  for (const {project, ss, x, y, pr} of projects) {
+    const waiting = ss.some(s => s.state === "waiting");
+    nodes += `<g class="proj${project === selected ? " sel" : ""}${waiting ? " has-wait" : ""}" data-project="${esc(project)}" data-focus="proj:${esc(project)}" tabindex="0" role="button" aria-label="${esc(base(project))}, ${plural(ss.length, "session")}">` +
+      `<title>${esc(tilde(project, d.home))}: ${plural(ss.length, "session")}</title><circle cx="${x}" cy="${y}" r="${pr}"/>` +
+      `<text class="pn" x="${x}" y="${y + 4}" text-anchor="middle">${ss.length}</text></g>`;
+  }
+  for (const l of labels) {
+    // far from its project: a leader line to the nearest point of the name
+    const [ex, ey] = nearest(l, l.proj.x, l.proj.y);
+    if (Math.hypot(ex - l.proj.x, ey - l.proj.y) > l.proj.pr + 30) names += `<line class="leader" x1="${l.proj.x}" y1="${l.proj.y}" x2="${ex}" y2="${ey}"/>`;
+    // anchored on the side facing the project: the width is a guess, so the slack goes to the far side
+    const side = l.x + l.w / 2 < l.proj.x ? 1 : l.x - l.w / 2 > l.proj.x ? -1 : 0;
+    names += `<text class="plabel" x="${l.x + side * l.w / 2}" y="${l.y + 5}" text-anchor="${["start", "middle", "end"][side + 1]}">${esc(l.text)}</text>`;
+  }
+  return `<svg class="global" viewBox="${v} ${v} ${w} ${w}" role="img" aria-label="${plural(total, "session")} in ${plural(groups.length, "project")}">${links}${names}${nodes}</svg>`;
 }
 
 // One project: a hub in the middle, its sessions around it, each session's agents around the session.
-function projectSvg(sessions, now) {
+function projectSvg(sessions, d) {
   const n = sessions.length, W = 280;
   const R = n === 1 ? 0 : Math.min(95, 46 + n * 6), r = n > 8 ? 13 : 17;
   const H = 2 * (R + r + 26) + (n === 1 ? 40 : 0);
@@ -319,7 +353,7 @@ function projectSvg(sessions, now) {
     const a = -Math.PI / 2 + (2 * Math.PI * i) / n;
     const x = cx + R * Math.cos(a), y = cy + (n === 1 ? 0 : R * Math.sin(a));
     links += `<line class="link" x1="${cx}" y1="${cy}" x2="${x}" y2="${y}"/>`;
-    nodes += sessionNode(s, x, y, r, a, now);
+    nodes += sessionNode(s, x, y, r, a, d);
     const label = (s.name || "(untitled)").slice(0, 22);
     const ly = n === 1 ? y + r + 18 : y + (Math.sin(a) >= -0.2 ? r + 16 : -r - 9);
     if (n <= 6) nodes += `<text x="${x}" y="${ly}" text-anchor="middle">${esc(label)}</text>`;  // more would overlap
@@ -337,7 +371,7 @@ function groupByProject(sessions) {
   return [...map];
 }
 
-function tile(project, sessions, now, home, list) {
+function tile(project, sessions, d, list) {
   const waiting = sessions.filter(s => s.state === "waiting").length;
   const agents = sessions.reduce((t, s) => t + s.agents.length, 0);
   const running = sessions.reduce((t, s) => t + s.agents.filter(g => g.running).length, 0);
@@ -345,11 +379,10 @@ function tile(project, sessions, now, home, list) {
     waiting && `${waiting} waiting`].filter(Boolean).join(" · ");
   const open = expanded.has(project);
   const items = list ? "<ul>" + sessions.slice(0, open ? undefined : 8).map(s =>
-    `<li><span>${esc(s.name || "(untitled)")}${s.agents.length ? ` <span class="age">+${s.agents.length}</span>` : ""}</span><span class="age">${esc(s.tool)} · ${timeAgo(s, now)}</span></li>`).join("") +
+    `<li><span>${esc(s.name || "(untitled)")}${s.agents.length ? ` <span class="age">+${s.agents.length}</span>` : ""}</span><span class="age">${esc(s.tool)} · ${timeAgo(s, d.now)}</span></li>`).join("") +
     (sessions.length > 8 ? `<li><a href="#" class="more" data-project="${esc(project)}" data-focus="more:${esc(project)}" aria-expanded="${open}">${open ? "show less" : `+${sessions.length - 8} more`}</a></li>` : "") + "</ul>" : "";
-  const path = home && project.startsWith(home) ? "~" + project.slice(home.length) : project;
-  return `<section class="tile${waiting ? " has-wait" : ""}"><h3 title="${esc(path)}">${esc(base(project))}</h3>
-    <div class="counts">${counts}</div>${projectSvg(sessions, now)}${items}</section>`;
+  return `<section class="tile${waiting ? " has-wait" : ""}"><h3 title="${esc(tilde(project, d.home))}">${esc(base(project))}</h3>
+    <div class="counts">${counts}</div>${projectSvg(sessions, d)}${items}</section>`;
 }
 
 // The 5 s refresh replaces the view's HTML, so the focused control (by its data-focus key) is refocused in the new one.
@@ -376,9 +409,9 @@ function render() {
   else if (!groups.length) redraw(`<div class="empty">${empty}</div>`);
   else {
     const sel = groups.find(([p]) => p === selected);
-    const side = sel ? tile(sel[0], sel[1], d.now, d.home, true)
+    const side = sel ? tile(sel[0], sel[1], d, true)
       : `<div class="hint">Click a project to see its sessions. Click a column to sort; again to reverse.${projectTable(groups, d.now)}</div>`;
-    redraw(`<div class="mapview">${globalSvg(groups, d.now, sessions.length)}<aside>${side}</aside></div>`);
+    redraw(`<div class="mapview">${globalSvg(groups, d, sessions.length)}<aside>${side}</aside></div>`);
   }
   document.getElementById("meta").textContent = metaText(sessions, groups, d, query);
 }
@@ -396,16 +429,18 @@ function card(s, now) {
 }
 
 function kanban(sessions, d) {
-  const day = new Date(d.now * 1000).setHours(0, 0, 0, 0) / 1000;  // local midnight
-  const oldestFirst = list => list.sort((a, b) => a.time - b.time);
+  // local midnights; days are not all 86400 s long, around daylight saving changes
+  const midnight = back => { const m = new Date(d.now * 1000); m.setHours(0, 0, 0, 0); return m.setDate(m.getDate() - back) / 1000; };
+  const day = midnight(0), yesterday = midnight(1), week = midnight(6);
+  const oldestFirst = list => list.sort((a, b) => (a.time || 0) - (b.time || 0));  // a live session's time can be missing
   const cols = scope === "now" ? [
     ["Waiting on you", oldestFirst(sessions.filter(s => s.state === "waiting"))],
     ["Working", oldestFirst(sessions.filter(s => s.state === "working"))],
   ] : [
     ["Today", sessions.filter(s => s.time >= day)],
-    ["Yesterday", sessions.filter(s => s.time < day && s.time >= day - 86400)],
-    ["This week", sessions.filter(s => s.time < day - 86400 && s.time >= day - 6 * 86400)],
-    ["Older", sessions.filter(s => s.time < day - 6 * 86400)],
+    ["Yesterday", sessions.filter(s => s.time < day && s.time >= yesterday)],
+    ["This week", sessions.filter(s => s.time < yesterday && s.time >= week)],
+    ["Older", sessions.filter(s => s.time < week)],
   ];
   redraw(`<div class="board">` +
     cols.map(([title, list]) =>

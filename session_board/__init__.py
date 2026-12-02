@@ -3,7 +3,7 @@
     session-board [--port N] [--days N] [--no-open]
 
 Reads only each tool's local files, never writes them: see claude.py, opencode.py, copilot.py and vibe.py.
-Serves one page on 127.0.0.1; every request needs the random key printed in the URL.
+Serves one page on 127.0.0.1; every request but the bundled d3-force script needs the random key printed in the URL.
 """
 
 import argparse
@@ -23,9 +23,11 @@ from . import claude, copilot, opencode, vibe
 from .common import HOME, read_config
 
 PAGE = Path(__file__).with_name("index.html")
+D3 = Path(__file__).with_name("d3-force.min.js")
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "session-board"
 ALIASES = CONFIG / "aliases.json"
 IGNORE = CONFIG / "ignore.json"
+_reported = set()  # reader errors already printed
 
 
 def sources():
@@ -82,7 +84,14 @@ def snapshot(sources, days, aliases_file=ALIASES, ignore_file=IGNORE):
     ignored = load_ignore(ignore_file)
     sessions = []
     for read, root in sources:
-        for s in read(root, since):
+        try:
+            found = read(root, since)
+        except Exception as e:  # one tool's new file format must not take the others off the board
+            if repr(e) not in _reported:  # once, not every 5 s
+                _reported.add(repr(e))
+                print(f"session-board: skipped {read.__module__}: {e!r}", file=sys.stderr, flush=True)
+            continue
+        for s in found:
             folder = apply_alias(s["cwd"], aliases) if s["cwd"] else None
             if not ignored(s["id"], folder):
                 s["project"] = project_of(folder)
@@ -105,6 +114,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/d3-force.min.js":  # public library code, needs no key
+            return self._send(200, D3.read_bytes(), "text/javascript; charset=utf-8")
         given = self.headers.get("X-Key") or parse_qs(url.query).get("key", [""])[0]
         if not hmac.compare_digest(given.encode(), self.server.key.encode()):
             return self._send(403, b"forbidden")

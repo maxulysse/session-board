@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Map: project names clear of sessions (bundled d3-force); tooltips show full paths
+- One tool's bad files or rows no longer hide the rest of the board
+- Kanban: day columns follow local midnights; untimed sessions keep their order
+- Times show whole units: 1m, 10h and 1d, not 60s, 9.9h and 23.9h
+
 ## 0.1.1
 
 ### Added

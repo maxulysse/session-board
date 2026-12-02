@@ -6,6 +6,8 @@ Local browser view of Claude Code and opencode sessions on this machine: who is 
 
 Linux and macOS, Python 3.10+, no dependencies.
 
+![Map view: projects with their running sessions; amber ones wait on you](docs/map.png)
+
 ```sh
 uvx --from git+https://github.com/maxulysse/session-board session-board   # or: pipx install git+https://github.com/maxulysse/session-board
 session-board                          # opens a browser tab; Ctrl-C to stop
@@ -30,12 +32,16 @@ The server listens on `127.0.0.1` only. Every request needs the random key in th
 
 ## The board
 
-The page refreshes every 5 s while its tab is visible. Pick what to show (**Now** or **History**) and how (the **Map / Kanban** switch); the URL hash keeps the choice, e.g. `#history/kanban`.
+The page refreshes every 5 s while its tab is visible. Pick what to show (**Now** or **History**) and how (**Map** or **Kanban**); the URL hash keeps the choice, e.g. `#history/kanban`.
 
 - **Now**: running sessions. Sessions that are not `busy` or running a shell command are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
 - **History**: sessions of the last `--days` that are no longer running, fading with age.
 - **Map**: one graph of everything: projects (the outermost git work tree around the session's folder, so checkouts nested in a repo, like Delta's, join that repo) on a ring, their sessions fanned out behind them. The side table lists projects: click a column to sort, again to reverse; click a project for its details.
 - **Kanban**: one card per session. Now has columns waiting on you and working; History has today, yesterday, this week and older.
+
+![Kanban view: sessions waiting on you and working](docs/kanban.png)
+
+The tab's icon shows how many sessions wait on you (amber), or none (green); grey on History.
 
 The filter box keeps sessions whose title, project or folder contains its text. The sun/moon switch picks a light or dark theme; until you use it, the page follows the system.
 

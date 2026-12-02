@@ -20,4 +20,5 @@
 - `session-board` command, installable with uv or pipx
 - Honors `$CLAUDE_CONFIG_DIR`, `$XDG_DATA_HOME` and `$XDG_CONFIG_HOME`
 - CI tests on Linux and macOS, Python 3.10 and 3.13
+- Releases publish to PyPI from CI
 

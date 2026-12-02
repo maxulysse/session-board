@@ -33,4 +33,4 @@ session-board = "session_board:main"
 packages = ["session_board"]
 
 [tool.setuptools.package-data]
-session_board = ["index.html"]
+session_board = ["index.html", "d3-force.min.js", "d3-force.LICENSE"]

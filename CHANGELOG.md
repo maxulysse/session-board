@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Map: project names no longer overlap sessions, using bundled d3-force
+- Map: project tooltips show the full path
+- One tool's unreadable files no longer blank the whole board
+- Copilot: a session with a bad time no longer hides the others
+- Kanban: day columns follow local midnights across daylight saving changes
+- Kanban: running sessions without a time keep a stable order
+- Times show whole units: 1m, 10h and 1d, not 60s, 9.9h and 23.9h
+
 ## 0.1.1
 
 ### Added

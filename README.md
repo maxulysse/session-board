@@ -8,7 +8,7 @@ Local browser view of Claude Code, opencode, Copilot CLI and Mistral Vibe sessio
 
 ## Install
 
-Linux or macOS, Python 3.10 or newer. No dependencies.
+Linux or macOS, Python 3.10 or newer. No dependencies to install: the map's d3-force ships with the package (see [Bundled code](#bundled-code)).
 
 Try it without installing, with [uv](https://docs.astral.sh/uv/):
 
@@ -62,7 +62,7 @@ It reads, never writes:
 These are each tool's internal files, last checked with Claude Code 2.1.334 and Mistral Vibe 3.0.3; a missing field shows less on the board but never stops it.
 On macOS, opencode sessions show in History only, and a crashed session whose PID a new process reuses can show as running: both need Linux's `/proc`.
 
-The server listens on `127.0.0.1` only. Every request needs the random key in the printed URL.
+The server listens on `127.0.0.1` only. Every request needs the random key in the printed URL, except the bundled d3-force script.
 
 ## The board
 
@@ -94,5 +94,11 @@ Hide sessions in `ignore.json`: folder patterns, matched after aliases (a folder
 ```json
 { "folders": ["~/workspace/tmp-*"], "sessions": ["<session id>"] }
 ```
+
+## Bundled code
+
+The map moves project names clear of sessions and each other with [d3-force](https://d3js.org/d3-force), bundled so the board works offline.
+`session_board/d3-force.min.js` joins the npm `dist/*.min.js` files of d3-dispatch 3.0.2, d3-timer 3.0.2, d3-quadtree 3.0.2 and d3-force 3.0.1, in that order; their ISC license is in `session_board/d3-force.LICENSE`.
+To update, replace those files and the versions here and in `d3-force.LICENSE`.
 
 Tests: `python3 -m unittest`

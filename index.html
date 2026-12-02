@@ -143,8 +143,8 @@ document.getElementById("view").addEventListener("click", e => {
     return render();
   }
   const pn = e.target.closest("g.proj, a.pick");
-  if (pn) e.preventDefault();
   if (pn) {
+    e.preventDefault();
     selected = selected === pn.dataset.project ? null : pn.dataset.project;
     return render();
   }
@@ -172,7 +172,7 @@ function projectTable(groups, now) {
     `<button type="button" data-sort="${k}" data-focus="sort:${k}">${c.label}${k === sort ? (dir > 0 ? " ↑" : " ↓") : ""}</button></th>`;
   const rows = groups.slice().sort((a, b) => dir * COLUMNS[sort].cmp(a, b)).map(([p, ss]) =>
     `<tr><td><a href="#" class="pick" data-project="${esc(p)}" data-focus="pick:${esc(p)}" title="${esc(p)}">${esc(base(p))}</a></td>` +
-    `<td class="num">${ss.length}</td><td class="num">${ago(now - latest(ss))}</td></tr>`).join("");
+    `<td class="num">${ss.length}</td><td class="num">${latest(ss) ? ago(now - latest(ss)) : ""}</td></tr>`).join("");
   return `<table class="projects"><thead><tr>${Object.entries(COLUMNS).map(th).join("")}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 

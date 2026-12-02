@@ -14,7 +14,9 @@ import hmac
 import json
 import os
 import secrets
+import signal
 import sqlite3
+import tempfile
 import time
 import webbrowser
 from contextlib import closing
@@ -50,7 +52,7 @@ def pid_alive(pid, proc_start=None):
     except ProcessLookupError:
         return False
     except PermissionError:  # runs, under another user
-        return True
+        pass
     return True
 
 
@@ -70,7 +72,7 @@ def live_claude(config_dirs):
                 "tool": "claude", "account": cfg.name.lstrip("."), "id": d.get("sessionId"),
                 "name": d.get("name"), "cwd": d.get("cwd"),
                 "state": "working" if d.get("status") in ("busy", "shell") else "waiting",
-                "time": changed / 1000 if changed else None,
+                "time": changed / 1000 if changed else None, "started": (d.get("startedAt") or 0) / 1000,
             })
     return out
 
@@ -115,7 +117,7 @@ def recent_claude(projects, since):
                 stamp = (st.st_mtime, st.st_size)
                 hit = _title_cache.get(path)
                 cache[path] = hit if hit and hit[0] == stamp else (stamp, transcript_info(path))
-            except FileNotFoundError:  # deleted by Claude Code's cleanup since the glob
+            except OSError:  # deleted by Claude Code's cleanup since the glob, or unreadable
                 continue
             info = cache[path][1]
             out.append({"tool": "claude", "id": path.stem, "name": info["title"], "cwd": info["cwd"],
@@ -128,13 +130,15 @@ def claude_subagents(projects, since, live):
     """Parent session id -> its subagents, from <project>/<session>/subagents/*.meta.json.
 
     "finished" appears only once an agent ends, and a session that died mid-agent never writes it:
-    an agent runs if it has no "finished" and its session is in `live`."""
+    an agent runs if it has no "finished", its session is in `live` (id -> process start), and it wrote since
+    that start: a resumed session keeps the id of its dead run's agents."""
     out = {}
     for d in projects:
         for f in glob.glob(str(d / "*/*/subagents/agent-*.meta.json")):
             path = Path(f)
             try:
-                if path.with_name(path.name.replace(".meta.json", ".jsonl")).stat().st_mtime < since:
+                mtime = path.with_name(path.name.replace(".meta.json", ".jsonl")).stat().st_mtime
+                if mtime < since:
                     continue
                 meta = json.loads(path.read_text())
             except (OSError, ValueError):
@@ -142,7 +146,7 @@ def claude_subagents(projects, since, live):
             parent = path.parent.parent.name
             out.setdefault(parent, []).append({
                 "type": meta.get("agentType"), "description": meta.get("description"),
-                "running": parent in live and not meta.get("finished")})
+                "running": parent in live and mtime >= live[parent] and not meta.get("finished")})
     return out
 
 
@@ -152,7 +156,7 @@ def claude_sessions(config_dirs, since):
     projects = list(dict.fromkeys((cfg / "projects").resolve() for cfg in config_dirs))
     recent = {s["id"]: s for s in recent_claude(projects, since)}
     sessions = live_claude(config_dirs)
-    agents = claude_subagents(projects, since, {s["id"] for s in sessions})
+    agents = claude_subagents(projects, since, {s["id"]: s.pop("started") for s in sessions})
     for s in sessions:
         s["name"] = recent.pop(s["id"], {}).get("name") or s["name"]
     sessions += recent.values()
@@ -195,13 +199,14 @@ def read_config(path, default):
 
 def load_aliases(path=ALIASES):
     """{"~/old/folder": "~/new/folder"}: sessions under a renamed folder count as the new one."""
-    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/") for k, v in read_config(path, {}).items()}
+    return {os.path.expanduser(k).rstrip("/"): os.path.expanduser(v).rstrip("/")
+            for k, v in read_config(path, {}).items() if isinstance(v, str)}
 
 
 def apply_alias(cwd, aliases):
-    for old, new in aliases.items():
+    for old in sorted(aliases, key=len, reverse=True):  # the most specific alias wins
         if cwd == old or cwd.startswith(old + "/"):
-            return new + cwd[len(old):]
+            return aliases[old] + cwd[len(old):]
     return cwd
 
 
@@ -286,11 +291,20 @@ def main():
     url = f"http://127.0.0.1:{server.server_address[1]}/?key={server.key}"
     print(url, flush=True)
     if not args.no_open:
-        webbrowser.open(url)
+        # a private redirect page, so the key stays out of the browser's command line, which every user can read
+        fd, redirect = tempfile.mkstemp(prefix=".session-board-", suffix=".html", dir=HOME)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(f'<meta http-equiv="refresh" content="0;url={url}">')
+        webbrowser.open(Path(redirect).as_uri())
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # stop like Ctrl-C, so the redirect page is removed
+        signal.signal(sig, signal.default_int_handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if not args.no_open:
+            os.unlink(redirect)
 
 
 if __name__ == "__main__":

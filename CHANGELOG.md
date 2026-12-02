@@ -30,3 +30,10 @@
 - Sessions running a shell command show as working, not waiting
 - Reused PIDs no longer show as live sessions
 - Title cache forgets deleted transcripts and those older than `--days`
+- Non-string alias values are skipped instead of stopping the board
+- The most specific folder alias wins
+- Project table leaves "Last used" blank for sessions without a time
+- Unreadable transcripts are skipped instead of stopping the board
+- Agents of a resumed session's dead run no longer show as running
+- Browser opens a private redirect page, keeping the key off its command line
+- Simplify `pid_alive` fallback; behavior is unchanged

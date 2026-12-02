@@ -125,6 +125,9 @@ class SnapshotTest(unittest.TestCase):
         jsonl(self.cfg / "projects/-w/old1/subagents/agent-c.jsonl", [{"type": "user"}])
         (self.cfg / "projects/-w/old1/subagents/agent-c.meta.json").write_text("{}")  # its session died
         self.assertEqual([a["running"] for a in self.sessions()["old1"]["agents"]], [False])
+        (self.cfg / "sessions/1.json").write_text(json.dumps(  # resumed after agent-a's run died
+            {"pid": self.claude_pid, "sessionId": "live1", "status": "idle", "startedAt": (time.time() + 60) * 1000}))
+        self.assertEqual([a["running"] for a in self.sessions()["live1"]["agents"]], [False, False])
 
     def test_symlinked_projects_scanned_once(self):
         pro = self.tmp / ".claude-pro"
@@ -135,7 +138,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(len(sessions), 6)
 
     def test_projects_and_aliases(self):
-        for bad in ("{bad", "[]"):
+        for bad in ("{bad", "[]", '{"/a": null}'):
             self.aliases.write_text(bad)
             self.assertEqual(sb.load_aliases(self.aliases), {})
         self.aliases.write_text(json.dumps({"/old/": str(self.repo)}))
@@ -143,9 +146,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(sessions["inrepo"]["project"], str(self.repo))
         self.assertEqual(sessions["renamed"]["project"], str(self.repo))
         self.assertEqual(sessions["old1"]["project"], "/w")
-        aliases = {"/old": "/new"}
-        self.assertEqual([sb.apply_alias(c, aliases) for c in ("/old", "/old/a", "/older/a")],
-                         ["/new", "/new/a", "/older/a"])
+        aliases = {"/old": "/new", "/old/b": "/b"}
+        self.assertEqual([sb.apply_alias(c, aliases) for c in ("/old", "/old/a", "/older/a", "/old/b/c")],
+                         ["/new", "/new/a", "/older/a", "/b/c"])
         self.assertEqual(sb.project_of(None), "?")
         nested = self.repo / ".delta/worktrees/x/repo"
         nested.mkdir(parents=True)
@@ -160,6 +163,12 @@ class SnapshotTest(unittest.TestCase):
         self.ignore.write_text(json.dumps({"folders": [str(self.tmp / "re*")], "sessions": ["titled", "oc1"]}))
         self.aliases.write_text(json.dumps({"/old": str(self.repo)}))
         self.assertEqual(set(self.sessions()), {"live1", "old1"})  # inrepo, and renamed through its alias, are in repo/
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_unreadable_transcript(self):
+        (self.cfg / "projects/-w/old1.jsonl").chmod(0)
+        self.addCleanup((self.cfg / "projects/-w/old1.jsonl").chmod, 0o644)
+        self.assertNotIn("old1", self.sessions())
 
     def test_opencode(self):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")

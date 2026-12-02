@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+### Added
+
+- Copilot CLI and Mistral Vibe sessions, running and recent
+- Running opencode sessions, waiting or working
+- Tool name on each session: map, project details and Kanban cards
+
+### Fixed
+
+- Map and Kanban fit the window under the header, with no page scrollbar
+
 ## 0.1.0
 
 ### Added

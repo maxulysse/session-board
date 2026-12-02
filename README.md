@@ -2,7 +2,7 @@
 
 # session-board
 
-Local browser view of Claude Code and opencode sessions on this machine: who is waiting on you, what is working, and what ran recently.
+Local browser view of Claude Code, opencode, Copilot CLI and Mistral Vibe sessions on this machine: who is waiting on you, what is working, and what ran recently.
 
 ![Map view: projects with their running sessions; amber ones wait on you](https://raw.githubusercontent.com/maxulysse/session-board/main/docs/map.png)
 
@@ -54,11 +54,13 @@ It reads, never writes:
 
 - running Claude Code sessions: `<config>/sessions/*.json` (`pid`, `procStart`, `startedAt`, `status`, `cwd`)
 - recent Claude Code transcripts: `<config>/projects/*/*.jsonl` (`ai-title` records, first prompt, `cwd`) and `<config>/projects/*/*/subagents/*.meta.json`
-- opencode sessions: `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share`), read-only
+- opencode sessions: `$XDG_DATA_HOME/opencode/opencode.db` (default `~/.local/share`), read-only; the newest session in the folder of a running `opencode` process is live, and works from `time_busy` until `time_idle`
+- Copilot CLI sessions: `~/.copilot/session-store.db`, read-only; a session runs while Copilot holds `session-state/<id>/inuse.<pid>.lock`, and its `events.jsonl` tells working from waiting
+- Mistral Vibe sessions: `~/.vibe/logs/session/` (`.session_index.json`, `unified/<id>/meta.json`); a session runs while `active/<id>.lock.json` names a live process, and its `journal/*.jsonl` tells working from waiting
 
 `<config>` is every `~/.claude*` folder and `$CLAUDE_CONFIG_DIR`.
-These are Claude Code's internal files, last checked with Claude Code 2.1.334; a missing field shows less on the board but never stops it.
-On macOS, a crashed session whose PID a new process reuses can show as running: the PID-reuse check needs Linux's `/proc`.
+These are each tool's internal files, last checked with Claude Code 2.1.334 and Mistral Vibe 3.0.3; a missing field shows less on the board but never stops it.
+On macOS, opencode sessions show in History only, and a crashed session whose PID a new process reuses can show as running: both need Linux's `/proc`.
 
 The server listens on `127.0.0.1` only. Every request needs the random key in the printed URL.
 
@@ -66,10 +68,10 @@ The server listens on `127.0.0.1` only. Every request needs the random key in th
 
 The page refreshes every 5 s while its tab is visible. Pick what to show (**Now** or **History**) and how (**Map** or **Kanban**); the URL hash keeps the choice, e.g. `#history/kanban`.
 
-- **Now**: running sessions. Sessions that are not `busy` or running a shell command are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
+- **Now**: running sessions. Sessions not working (for Claude Code: not `busy` and not running a shell command) are waiting on you (amber, pulsing). Subagents show as small dots, blue while they run.
 - **History**: sessions of the last `--days` that are no longer running, fading with age.
-- **Map**: one graph of everything: projects (the outermost git work tree around the session's folder, so a checkout nested inside a repo joins it) on a ring, their sessions fanned out behind them. The side table lists projects: click a column to sort, again to reverse; click a project for its details.
-- **Kanban**: one card per session. Now has columns waiting on you and working; History has today, yesterday, this week and older.
+- **Map**: one graph of everything: projects (the outermost git work tree around the session's folder, so a checkout nested inside a repo joins it) on a ring, their sessions fanned out behind them. The side table lists projects: click a column to sort, again to reverse; click a project for its details. Each session shows its tool (claude, opencode, copilot or vibe).
+- **Kanban**: one card per session, with its tool. Now has columns waiting on you and working; History has today, yesterday, this week and older.
 
 ![Kanban view: sessions waiting on you and working](https://raw.githubusercontent.com/maxulysse/session-board/main/docs/kanban.png)
 

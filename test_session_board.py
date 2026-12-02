@@ -14,8 +14,17 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import session_board as sb
+from session_board import claude, common, copilot, opencode, vibe
 
 PROC = Path("/proc/self").exists()  # PID-reuse checks need /proc (Linux)
+
+
+def fake_process(test, name, cwd=None):
+    """A process whose command line is `name 30`, like the tool's own; killed and reaped at cleanup."""
+    proc = subprocess.Popen([name, "30"], executable=shutil.which("sleep"), cwd=cwd)
+    test.addCleanup(proc.wait)
+    test.addCleanup(proc.kill)  # cleanups run last in, first out: kill, then wait
+    return proc
 
 
 def jsonl(path, records):
@@ -28,13 +37,11 @@ class SnapshotTest(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()  # macOS: /var is a symlink, and projects folders are resolved
-        claude = subprocess.Popen(["claude", "30"], executable=shutil.which("sleep"))  # a process named claude
-        self.addCleanup(claude.kill)
-        self.claude_pid = claude.pid
+        self.claude_pid = fake_process(self, "claude").pid
         cfg = self.cfg = self.tmp / ".claude"
         (cfg / "sessions").mkdir(parents=True)
         (cfg / "sessions/1.json").write_text(json.dumps(
-            {"pid": claude.pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
+            {"pid": self.claude_pid, "sessionId": "live1", "status": "idle", "cwd": "/w", "statusUpdatedAt": 1000}))
         (cfg / "sessions/2.json").write_text(json.dumps(
             {"pid": 2**22 + 12345, "sessionId": "dead", "status": "idle"}))
         if PROC:
@@ -78,8 +85,9 @@ class SnapshotTest(unittest.TestCase):
         con.close()
 
     def sessions(self, config_dirs=None):
-        snap = sb.snapshot(config_dirs or [self.cfg], days=1, opencode_db=self.db, aliases_file=self.aliases,
-                           ignore_file=self.ignore)
+        sources = [(claude.sessions, config_dirs or [self.cfg]), (opencode.sessions, self.db),
+                   (copilot.sessions, self.tmp / "copilot"), (vibe.sessions, self.tmp / "vibe")]
+        snap = sb.snapshot(sources, days=1, aliases_file=self.aliases, ignore_file=self.ignore)
         return {s["id"]: s for s in snap["sessions"]}
 
     def test_live_sessions(self):
@@ -89,7 +97,7 @@ class SnapshotTest(unittest.TestCase):
 
     @unittest.skipUnless(PROC, "needs /proc")
     def test_shell_status_and_process_start(self):
-        start = sb.start_time(self.claude_pid)
+        start = common.start_time(self.claude_pid)
         for name, proc_start in (("same", start), ("reused", "1")):
             (self.cfg / f"sessions/{name}.json").write_text(json.dumps(
                 {"pid": self.claude_pid, "sessionId": name, "status": "shell", "procStart": proc_start}))
@@ -105,14 +113,14 @@ class SnapshotTest(unittest.TestCase):
     def test_old_and_deleted_transcripts_leave_the_cache(self):
         self.sessions()
         old, deleted = self.cfg / "projects/-w/old1.jsonl", self.cfg / "projects/-w/titled.jsonl"
-        self.assertTrue({old, deleted} <= sb._title_cache.keys())
+        self.assertTrue({old, deleted} <= claude._title_cache.keys())
         two_days_ago = time.time() - 2 * 86400
         os.utime(old, (two_days_ago, two_days_ago))
         deleted.unlink()
         sessions = self.sessions()
         self.assertNotIn("old1", sessions)
         self.assertNotIn("titled", sessions)
-        self.assertFalse({old, deleted} & sb._title_cache.keys())
+        self.assertFalse({old, deleted} & claude._title_cache.keys())
 
     def test_titles_and_cwd(self):
         sessions = self.sessions()
@@ -173,8 +181,8 @@ class SnapshotTest(unittest.TestCase):
         for d in ("home/.claude/projects", "home/.claude-pro/projects", "home/.claude-empty", "custom/projects"):
             (self.tmp / d).mkdir(parents=True)
         home = self.tmp / "home"
-        with mock.patch.object(sb, "HOME", home), mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "custom")}):
-            self.assertCountEqual(sb.config_dirs(), [home / ".claude", home / ".claude-pro", self.tmp / "custom"])
+        with mock.patch.object(claude, "HOME", home), mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.tmp / "custom")}):
+            self.assertCountEqual(claude.config_dirs(), [home / ".claude", home / ".claude-pro", self.tmp / "custom"])
 
     @unittest.skipIf(os.geteuid() == 0, "root reads any file")
     def test_unreadable_transcript(self):
@@ -186,7 +194,144 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(self.sessions()["oc1"]["name"], "v2 title")
         broken = self.tmp / "broken.db"
         broken.write_text("not a database")
-        self.assertEqual(sb.recent_opencode(broken, 0), [])
+        self.assertEqual(opencode.sessions(broken, 0), [])
+
+
+@unittest.skipUnless(PROC, "needs /proc")
+class CopilotTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / ".copilot"
+        self.proj = self.root.parent / "proj"
+        self.proj.mkdir(parents=True)
+        self.root.mkdir()
+        con = sqlite3.connect(self.root / "session-store.db")
+        con.execute("create table sessions (id text, cwd text, repository text, host_type text, branch text, summary text, "
+                    "created_at text, updated_at text)")
+        stamp = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+        con.execute("insert into sessions values ('a', ?, null, 'github', null, 'Fix login', ?, ?)", (str(self.proj), stamp(0), stamp(time.time())))
+        con.execute("insert into sessions values ('old', '/x', null, 'github', null, 'Old', ?, ?)", (stamp(0), stamp(0)))
+        con.commit()
+        con.close()
+        for sid in ("older", "a"):
+            d = self.root / "session-state" / sid
+            d.mkdir(parents=True)
+            (d / "workspace.yaml").write_text(f"id: {sid}\ncwd: {self.proj}\n")
+            jsonl(d / "events.jsonl", [{"type": "session.start", "timestamp": "2026-01-01T00:00:00.000Z"}])
+
+    def events(self, *types):
+        with open(self.root / "session-state/a/events.jsonl", "a") as fh:
+            fh.writelines(json.dumps({"type": t, "timestamp": "2026-01-01T00:00:05.000Z"}) + "\n" for t in types)
+
+    def sessions(self):
+        return {s["id"]: s for s in copilot.sessions(self.root, time.time() - 86400)}
+
+    def test_history_and_live_states(self):
+        self.assertEqual(self.sessions()["a"]["state"], "recent")  # no lock
+        copilot_proc = fake_process(self, "copilot")
+        (self.root / f"session-state/older/inuse.{os.getpid()}.lock").touch()  # stale: its PID is not copilot
+        (self.root / f"session-state/a/inuse.{copilot_proc.pid}.lock").touch()
+        self.events("user.message", "assistant.turn_start", "permission.requested")
+        s = self.sessions()
+        self.assertEqual((s["a"]["state"], s["a"]["name"], s["a"]["time"]), ("waiting", "Fix login", common.iso_time("2026-01-01T00:00:05Z")))
+        self.assertEqual(s["a"]["cwd"], str(self.proj))
+        self.assertNotIn("older", s)
+        self.assertNotIn("old", s)
+        self.events("permission.completed", "tool.execution_start")
+        self.assertEqual(self.sessions()["a"]["state"], "working")
+        self.events("assistant.turn_end")
+        self.assertEqual(self.sessions()["a"]["state"], "waiting")
+        self.events("session.shutdown")
+        self.assertEqual(self.sessions()["a"]["state"], "recent")
+
+
+@unittest.skipUnless(PROC, "needs /proc")
+class OpencodeLiveTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.proj = self.tmp / "proj"
+        self.proj.mkdir()
+        self.db = self.tmp / "opencode.db"
+        con = sqlite3.connect(self.db)
+        con.execute("create table session_v2 (id text, parent_id text, title text, directory text, time_updated int, "
+                    "time_busy int, time_idle int)")
+        now_ms = int(time.time() * 1000)
+        con.execute("insert into session_v2 values ('new', null, 'New', ?, ?, 5000, 9000)", (str(self.proj), now_ms))
+        con.execute("insert into session_v2 values ('old', null, 'Old', ?, ?, null, null)", (str(self.proj), now_ms - 1000))
+        con.commit()
+        self.con = con
+        self.addCleanup(con.close)
+
+    def sessions(self):
+        return {s["id"]: s for s in opencode.sessions(self.db, time.time() - 86400)}
+
+    def test_newest_session_in_a_running_opencode_folder_is_live(self):
+        self.assertEqual(self.sessions()["new"]["state"], "recent")
+        fake_process(self, "opencode", cwd=self.proj)
+        s = self.sessions()
+        self.assertEqual((s["new"]["state"], s["new"]["time"]), ("waiting", 9.0))
+        self.assertEqual(s["old"]["state"], "recent")
+        self.assertNotIn("busy", s["new"])
+        self.con.execute("update session_v2 set time_busy = 10000 where id = 'new'")
+        self.con.commit()
+        self.assertEqual(self.sessions()["new"]["state"], "working")
+
+
+@unittest.skipUnless(PROC, "needs /proc")
+class VibeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "session"
+        (self.root / "active").mkdir(parents=True)
+        (self.root / ".session_index.json").write_text(json.dumps({
+            "session_x": {"session_id": "legacy", "cwd": "/w", "title": "Legacy", "parent_session_id": None,
+                          "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())},
+            "session_y": {"session_id": "ancient", "cwd": "/w", "title": "x", "updated_at": "2020-01-01T00:00:00+00:00"}}))
+        self.unified = self.root / "unified/a"
+        (self.unified / "journal").mkdir(parents=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+        (self.unified / "meta.json").write_text(json.dumps({
+            "session_id": "a", "parent_session_id": None, "title": "Meta title", "start_time": now, "end_time": None,
+            "environment": {"working_directory": "/proj"}}))
+        self.journal = self.unified / "journal/0000000000000001.jsonl"
+        self.journal.touch()
+
+    def events(self, *events):
+        with open(self.journal, "a") as fh:
+            fh.writelines(json.dumps(e) + "\n" for e in events)
+
+    def envelope(self, status, ms):
+        return {"type": "projection_delta", "payload": {"delta": [{"op": "set_envelope", "state": {
+            "session": {"status": {"type": status}, "title": "Live title", "updatedAt": ms}}}]}}
+
+    def sessions(self):
+        return {s["id"]: s for s in vibe.sessions(self.root, time.time() - 86400)}
+
+    def test_history_and_live_states(self):
+        s = self.sessions()
+        self.assertEqual((s["a"]["state"], s["a"]["name"], s["a"]["cwd"]), ("recent", "Meta title", "/proj"))
+        self.assertEqual(s["legacy"]["name"], "Legacy")
+        self.assertNotIn("ancient", s)
+        vibe_proc = fake_process(self, "vibe")
+        lock = lambda sid, pid: (self.root / f"active/{sid}.lock.json").write_text(
+            json.dumps({"session_id": sid, "process_id": pid}))
+        lock("a", vibe_proc.pid)
+        lock("legacy", os.getpid())  # stale: its PID is not vibe
+        self.events(self.envelope("running", 5000))
+        s = self.sessions()
+        self.assertEqual((s["a"]["state"], s["a"]["time"], s["a"]["name"], s["a"]["cwd"]), ("working", 5.0, "Meta title", "/proj"))
+        self.assertEqual(s["legacy"]["state"], "recent")
+        self.events({"type": "callback_registered", "payload": {"kind": "approval", "callback_id": "c1",
+                                                                 "routing": {"createdAt": 6000}}})
+        self.assertEqual((self.sessions()["a"]["state"], self.sessions()["a"]["time"]), ("waiting", 6.0))
+        self.events({"type": "callback_resolved", "payload": {"callback_id": "c1"}}, self.envelope("running", 7000))
+        self.assertEqual(self.sessions()["a"]["state"], "working")
+        self.journal.with_name("0000000000000002.jsonl").write_text(json.dumps(self.envelope("idle", 9000)) + "\n{partial")
+        self.assertEqual((self.sessions()["a"]["state"], self.sessions()["a"]["time"]), ("waiting", 9.0))
 
 
 class KeyTest(unittest.TestCase):

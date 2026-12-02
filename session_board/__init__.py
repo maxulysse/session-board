@@ -1,200 +1,37 @@
-"""Local browser view of Claude Code and opencode sessions.
+"""Local browser view of Claude Code, opencode, Copilot CLI and Mistral Vibe sessions.
 
     session-board [--port N] [--days N] [--no-open]
 
-Reads only local files: live sessions from <config>/sessions/*.json and transcripts
-from <config>/projects, for ~/.claude* and $CLAUDE_CONFIG_DIR; opencode sessions from its SQLite DB
-(read-only). Serves one page on 127.0.0.1; every request needs the random key
-printed in the URL.
+Reads only each tool's local files, never writes them: see claude.py, opencode.py, copilot.py and vibe.py.
+Serves one page on 127.0.0.1; every request needs the random key printed in the URL.
 """
 
 import argparse
-import glob
 import hmac
 import json
 import os
 import secrets
-import sqlite3
 import sys
 import time
 import webbrowser
-from contextlib import closing
 from fnmatch import fnmatch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-HOME = Path.home()
+from . import claude, copilot, opencode, vibe
+from .common import HOME, read_config
+
 PAGE = Path(__file__).with_name("index.html")
-OPENCODE_DB = Path(os.environ.get("XDG_DATA_HOME") or HOME / ".local/share") / "opencode/opencode.db"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "session-board"
 ALIASES = CONFIG / "aliases.json"
 IGNORE = CONFIG / "ignore.json"
-_title_cache = {}
 
 
-def start_time(pid):
-    """Process start time, field 22 of /proc/<pid>/stat; Claude Code records it as procStart."""
-    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-
-
-def pid_alive(pid, proc_start=None):
-    """True if pid runs. On Linux it must also be the session's process: a crashed session's PID can be reused."""
-    if Path("/proc/self").exists():
-        try:
-            if proc_start:
-                return start_time(pid) == str(proc_start)
-            return b"claude" in Path(f"/proc/{pid}/cmdline").read_bytes()
-        except OSError:
-            return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # runs, under another user
-        pass
-    return True
-
-
-def live_claude(config_dirs):
-    """Running Claude Code sessions, from each config dir's sessions/*.json."""
-    out = []
-    for cfg in config_dirs:
-        for f in glob.glob(str(cfg / "sessions/*.json")):
-            try:
-                d = json.loads(Path(f).read_text())
-            except (OSError, ValueError):
-                continue
-            if not isinstance(d.get("pid"), int) or not pid_alive(d["pid"], d.get("procStart")):
-                continue
-            changed = d.get("statusUpdatedAt") or d.get("updatedAt")
-            out.append({
-                "tool": "claude", "account": cfg.name.lstrip("."), "id": d.get("sessionId"),
-                "name": d.get("name"), "cwd": d.get("cwd"),
-                "state": "working" if d.get("status") in ("busy", "shell") else "waiting",
-                "time": changed / 1000 if changed else None, "started": (d.get("startedAt") or 0) / 1000,
-            })
-    return out
-
-
-def transcript_info(path):
-    """Title and cwd of one transcript."""
-    title = first_prompt = cwd = None
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            # cheap substring test first: most lines are never parsed (~30 ms for a 60 MB transcript)
-            if '"ai-title"' not in line and (first_prompt or '"user"' not in line):
-                continue
-            try:
-                d = json.loads(line)
-            except ValueError:
-                continue
-            if d.get("type") == "ai-title":
-                title = d.get("aiTitle") or title
-            elif d.get("type") == "user" and not d.get("isSidechain"):
-                cwd = cwd or d.get("cwd")
-                content = (d.get("message") or {}).get("content")
-                # tool results and injected <command-...> blocks are not prompts
-                if isinstance(content, str) and content.strip() and not content.startswith("<"):
-                    first_prompt = content.strip().splitlines()[0][:100]
-    return {"title": title or first_prompt, "cwd": cwd}
-
-
-def recent_claude(projects, since):
-    """Top-level transcripts touched after `since` (subagent transcripts live in subfolders).
-
-    Titles are cached by mtime and size; the cache holds only this scan's transcripts."""
-    global _title_cache
-    out = []
-    cache = {}
-    for d in projects:
-        for f in glob.glob(str(d / "*/*.jsonl")):
-            path = Path(f)
-            try:
-                st = path.stat()
-                if st.st_mtime < since:
-                    continue
-                stamp = (st.st_mtime, st.st_size)
-                hit = _title_cache.get(path)
-                cache[path] = hit if hit and hit[0] == stamp else (stamp, transcript_info(path))
-            except OSError:  # deleted by Claude Code's cleanup since the glob, or unreadable
-                continue
-            info = cache[path][1]
-            out.append({"tool": "claude", "id": path.stem, "name": info["title"], "cwd": info["cwd"],
-                        "state": "recent", "time": st.st_mtime})
-    _title_cache = cache
-    return out
-
-
-def claude_subagents(projects, since, live):
-    """Parent session id -> its subagents, from <project>/<session>/subagents/*.meta.json.
-
-    "finished" appears only once an agent ends, and a session that died mid-agent never writes it:
-    an agent runs if it has no "finished", its session is in `live` (id -> process start), and it wrote since
-    that start: a resumed session keeps the id of its dead run's agents."""
-    out = {}
-    for d in projects:
-        for f in glob.glob(str(d / "*/*/subagents/agent-*.meta.json")):
-            path = Path(f)
-            try:
-                mtime = path.with_name(path.name.replace(".meta.json", ".jsonl")).stat().st_mtime
-                if mtime < since:
-                    continue
-                meta = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            parent = path.parent.parent.name
-            out.setdefault(parent, []).append({
-                "type": meta.get("agentType"), "description": meta.get("description"),
-                "running": parent in live and mtime >= live[parent] and not meta.get("finished")})
-    return out
-
-
-def claude_sessions(config_dirs, since):
-    """Running sessions, then the other recent ones, with transcript titles and subagents."""
-    # ~/.claude-pro/projects may be a symlink to ~/.claude/projects: scan each folder once
-    projects = list(dict.fromkeys((cfg / "projects").resolve() for cfg in config_dirs))
-    recent = {s["id"]: s for s in recent_claude(projects, since)}
-    sessions = live_claude(config_dirs)
-    agents = claude_subagents(projects, since, {s["id"]: s.pop("started") for s in sessions})
-    for s in sessions:
-        s["name"] = recent.pop(s["id"], {}).get("name") or s["name"]
-    sessions += recent.values()
-    for s in sessions:
-        s["agents"] = agents.get(s["id"], [])
-    return sessions
-
-
-def recent_opencode(db, since):
-    if not db.is_file():
-        return []
-    try:  # a lock, or a schema change in a new opencode version, must not break the board
-        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)) as con:
-            tables = {r[0] for r in con.execute("select name from sqlite_master where type='table'")}
-            union = " union all ".join(f"select id, parent_id, title, directory, time_updated from {t}"
-                                       for t in ("session", "session_v2") if t in tables)
-            # a session in both tables: max() picks the newer row's columns
-            rows = con.execute(f"select id, parent_id, title, directory, max(time_updated) from ({union}) "
-                               "where time_updated >= ? group by id", (int(since * 1000),)).fetchall()
-    except sqlite3.Error:
-        return []
-    children = {}
-    for _, parent, title, _, _ in rows:
-        if parent is not None:
-            children.setdefault(parent, []).append(title)
-    return [{"tool": "opencode", "id": sid, "name": title, "cwd": directory, "state": "recent",
-             "time": updated / 1000,
-             "agents": [{"type": "subsession", "description": t, "running": False} for t in children.get(sid, [])]}
-            for sid, parent, title, directory, updated in rows if parent is None]
-
-
-def read_config(path, default):
-    """JSON from path, or default when the file is missing, broken or of another type."""
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return default
-    return raw if isinstance(raw, type(default)) else default
+def sources():
+    """(reader, root) for each tool: reader(root, since) returns its sessions updated since then."""
+    return [(claude.sessions, claude.config_dirs()), (opencode.sessions, opencode.DB),
+            (copilot.sessions, copilot.ROOT), (vibe.sessions, vibe.ROOT)]
 
 
 def load_aliases(path=ALIASES):
@@ -237,18 +74,19 @@ def project_of(cwd):
     return repos[-1] if repos else cwd
 
 
-def snapshot(config_dirs, days, opencode_db=OPENCODE_DB, aliases_file=ALIASES, ignore_file=IGNORE):
+def snapshot(sources, days, aliases_file=ALIASES, ignore_file=IGNORE):
     """Every session to show: state is waiting, working or recent; time is when that state began."""
     now = time.time()
     since = now - days * 86400
     aliases = load_aliases(aliases_file)  # config is read every time, so edits apply without a restart
     ignored = load_ignore(ignore_file)
     sessions = []
-    for s in claude_sessions(config_dirs, since) + recent_opencode(opencode_db, since):
-        folder = apply_alias(s["cwd"], aliases) if s["cwd"] else None
-        if not ignored(s["id"], folder):
-            s["project"] = project_of(folder)
-            sessions.append(s)
+    for read, root in sources:
+        for s in read(root, since):
+            folder = apply_alias(s["cwd"], aliases) if s["cwd"] else None
+            if not ignored(s["id"], folder):
+                s["project"] = project_of(folder)
+                sessions.append(s)
     sessions.sort(key=lambda s: -(s["time"] or 0))
     return {"now": now, "home": str(HOME), "days": days, "sessions": sessions}
 
@@ -273,17 +111,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         if url.path == "/api/snapshot":
-            data = snapshot(self.server.config_dirs, self.server.days)
+            data = snapshot(self.server.sources, self.server.days)
             return self._send(200, json.dumps(data).encode(), "application/json")
         self._send(404, b"not found")
-
-
-def config_dirs():
-    """Claude Code config folders: ~/.claude*, and $CLAUDE_CONFIG_DIR if set."""
-    dirs = set(HOME.glob(".claude*"))
-    if os.environ.get("CLAUDE_CONFIG_DIR"):
-        dirs.add(Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser())
-    return sorted(d for d in dirs if (d / "projects").is_dir())
 
 
 def main():
@@ -297,7 +127,7 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.key = secrets.token_urlsafe(24)
     server.days = args.days
-    server.config_dirs = config_dirs()
+    server.sources = sources()
     url = f"http://127.0.0.1:{server.server_address[1]}/?key={server.key}"
     print(url, flush=True)
     if not args.no_open:

@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "session-board"
 version = "0.1.0"
-description = "Local browser view of Claude Code and opencode sessions"
+description = "Local browser view of Claude Code, opencode, Copilot CLI and Mistral Vibe sessions"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 authors = [{ name = "Maxime U Garcia" }]
-keywords = ["claude-code", "opencode", "dashboard", "sessions"]
+keywords = ["claude-code", "opencode", "copilot", "mistral-vibe", "dashboard", "sessions"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Web Environment",
